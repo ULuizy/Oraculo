@@ -1,0 +1,203 @@
+"""Testa o servidor web de verdade (HTTP), com modelo, banco e usuarios de mentira."""
+
+import json
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+from app import armazem, banco, chat, config, internet, memoria, modelo, usuarios, web
+
+SENHA = "senha-de-teste"
+
+
+class TestaWeb(unittest.TestCase):
+    def setUp(self):
+        self.senhas = {"ana": usuarios.hash_da_senha(SENHA)}
+        self.donos = []  # de quem era a memoria em cada consulta a ela
+        pasta = tempfile.TemporaryDirectory()
+        self.addCleanup(pasta.cleanup)
+        Path(pasta.name, "index.html").write_text("<p>tela</p>", encoding="utf-8")
+
+        self._trocar(config, "PASTA_DO_FRONT", new=Path(pasta.name))
+        self._trocar(usuarios, "hash_guardado", new=self.senhas.get)
+        self._trocar(web, "ESPERA_APOS_SENHA_ERRADA", new=0)
+        self._trocar(web, "SESSOES", new={})
+        self._trocar(web, "SENHAS_ERRADAS", new={})
+        self._trocar(web.Pedido, "log_message")
+        self._trocar(armazem, "listar", new=self._listar)
+        self._trocar(modelo, "esta_carregado", return_value=True)
+        self._trocar(memoria, "aprender", return_value=["guardei: Gosta de resumo"])
+        self._trocar(banco, "listar_tabelas", return_value=["produtos"])
+        self._trocar(banco, "descrever_tabelas", return_value="produtos(id integer)")
+        self._trocar(banco, "consultar", return_value=(["n"], [(5,)], False))
+        self.perguntar = self._trocar(modelo, "perguntar", new=self._modelo)
+        self._trocar(internet, "configurada", return_value=False)  # sem busca de verdade
+
+        servidor = web.Servidor(("127.0.0.1", 0), web.Pedido)
+        self.addCleanup(servidor.server_close)
+        self.addCleanup(servidor.shutdown)
+        threading.Thread(target=servidor.serve_forever, daemon=True).start()
+        self.endereco = f"http://127.0.0.1:{servidor.server_port}"
+
+    def _trocar(self, alvo, nome, **opcoes):
+        troca = mock.patch.object(alvo, nome, **opcoes)
+        self.addCleanup(troca.stop)
+        return troca.start()
+
+    def _listar(self, historico=False):
+        self.donos.append(armazem.dono())
+        return []
+
+    def _modelo(self, instrucoes, pergunta, formato=None, ao_receber=None, **_):
+        if ao_receber:
+            ao_receber("São ")
+            ao_receber("5.")
+            return "São 5."
+        campo = "tabelas" if "tabelas" in formato["properties"] else "sql"
+        return json.dumps({"tabelas": ["produtos"]} if campo == "tabelas"
+                          else {"sql": "SELECT count(*) FROM produtos"})
+
+    def pedir(self, caminho, corpo=None, cookie="", tipo="application/json"):
+        """Devolve (status, cabecalhos, texto)."""
+        dados = json.dumps(corpo).encode() if corpo is not None else None
+        pedido = urllib.request.Request(
+            self.endereco + caminho, data=dados,
+            headers={"Content-Type": tipo, "Cookie": cookie},
+        )
+        try:
+            with urllib.request.urlopen(pedido, timeout=10) as resposta:
+                return resposta.status, resposta.headers, resposta.read().decode()
+        except urllib.error.HTTPError as erro:
+            with erro:
+                return erro.code, erro.headers, erro.read().decode()
+
+    def entrar(self, senha=SENHA, nome="Ana"):
+        status, cabecalhos, _ = self.pedir("/api/entrar", {"nome": nome, "senha": senha})
+        return status, (cabecalhos.get("Set-Cookie") or "")
+
+    def cookie(self):
+        return self.entrar()[1].split(";")[0]
+
+    def test_sem_login_nao_conversa(self):
+        for caminho, corpo in (("/api/eu", None), ("/api/perguntar", {"pergunta": "oi"})):
+            with self.subTest(caminho=caminho):
+                self.assertEqual(self.pedir(caminho, corpo)[0], 401)
+
+    def test_recusa_senha_errada_e_usuario_que_nao_existe(self):
+        self.assertEqual(self.entrar("errada"), (401, ""))
+        self.assertEqual(self.entrar(nome="intruso"), (401, ""))
+
+    def test_bloqueia_depois_de_muitas_senhas_erradas(self):
+        for _ in range(web.MAXIMO_DE_SENHAS_ERRADAS):
+            self.assertEqual(self.entrar("errada")[0], 401)
+        self.assertEqual(self.entrar()[0], 429)  # nem a certa entra durante o bloqueio
+
+    def test_criar_conta_ja_entra(self):
+        def cadastrar(nome, senha, convite):
+            if convite != "bom":
+                raise usuarios.ContaRecusada("Convite inválido.")
+            self.senhas["bia"] = usuarios.hash_da_senha(senha)
+            return self.senhas["bia"]
+
+        self._trocar(usuarios, "cadastrar", new=cadastrar)
+        conta = {"nome": "Bia", "senha": SENHA, "convite": "ruim"}
+        status, _, texto = self.pedir("/api/cadastrar", conta)
+        self.assertEqual((status, json.loads(texto)), (400, {"erro": "Convite inválido."}))
+        status, cabecalhos, _ = self.pedir("/api/cadastrar", {**conta, "convite": "bom"})
+        cookie = cabecalhos["Set-Cookie"].split(";")[0]
+        self.assertEqual((status, self.pedir("/api/eu", cookie=cookie)[0]), (200, 200))
+
+    def test_troca_a_senha_sem_derrubar_a_propria_sessao(self):
+        def trocar_senha(nome, atual, nova):
+            if atual != SENHA:
+                raise usuarios.SenhaAtualErrada("A senha atual não confere.")
+            if len(nova) < usuarios.MINIMO_DA_SENHA:
+                raise usuarios.ContaRecusada("Senha curta.")
+            self.senhas[nome] = usuarios.hash_da_senha(nova)
+            return self.senhas[nome]
+
+        self._trocar(usuarios, "trocar_senha", new=trocar_senha)
+        cookie, outro_aparelho = self.cookie(), self.cookie()
+        errada = {"atual": "x", "nova": "outra senha longa"}
+        self.assertEqual(self.pedir("/api/senha", errada, cookie)[0], 400)
+        certa = {**errada, "atual": SENHA}
+        for _ in range(web.MAXIMO_DE_SENHAS_ERRADAS):  # senha nova fraca nao bloqueia
+            self.assertEqual(self.pedir("/api/senha", {**certa, "nova": "curta"}, cookie)[0], 400)
+        self.assertEqual(self.pedir("/api/senha", certa)[0], 401)  # sem sessao
+        self.assertEqual(self.pedir("/api/senha", certa, cookie)[0], 200)
+        self.assertEqual(self.pedir("/api/eu", cookie=cookie)[0], 200)
+        self.assertEqual(self.pedir("/api/eu", cookie=outro_aparelho)[0], 401)
+
+    def test_cookie_protegido(self):
+        status, cookie = self.entrar()
+        self.assertEqual(status, 200)
+        self.assertIn("HttpOnly", cookie)
+        self.assertIn("SameSite=Strict", cookie)
+
+    def test_responde_aos_eventos_com_a_memoria_de_quem_entrou(self):
+        status, _, texto = self.pedir("/api/perguntar", {"pergunta": "quantos?"}, self.cookie())
+        eventos = [json.loads(linha) for linha in texto.splitlines()]
+        tipos = [evento["tipo"] for evento in eventos if evento["tipo"] != "etapa"]
+        self.assertEqual(status, 200)
+        self.assertEqual(tipos, ["sql", "texto", "texto", "fim", "memoria"])
+        self.assertEqual(set(self.donos), {"ana"})
+        self.assertNotEqual(armazem.dono(), "ana")  # o terminal continua com a dele
+
+    def test_trocar_a_senha_ou_sair_encerra_a_sessao(self):
+        cookie = self.cookie()
+        self.senhas["ana"] = usuarios.hash_da_senha("outra")
+        self.assertEqual(self.pedir("/api/eu", cookie=cookie)[0], 401)
+        self.senhas["ana"] = usuarios.hash_da_senha(SENHA)
+        cookie = self.cookie()
+        self.pedir("/api/sair", {}, cookie)
+        self.assertEqual(self.pedir("/api/eu", cookie=cookie)[0], 401)
+
+    def test_entrega_so_os_arquivos_da_tela(self):
+        status, cabecalhos, texto = self.pedir("/")
+        self.assertEqual((status, texto), (200, "<p>tela</p>"))
+        self.assertIn("default-src 'self'", cabecalhos["Content-Security-Policy"])
+        for caminho in ("/.env", "/../.env", "/app/web.py", "/%2e%2e/LLM/.env"):
+            with self.subTest(caminho=caminho):
+                self.assertEqual(self.pedir(caminho)[0], 404)
+
+    def test_toda_resposta_diz_onde_termina(self):
+        """Sem isso o tunel do VS Code fica esperando e a pagina nao carrega."""
+        cookie = self.cookie()
+        for caminho in ("/", "/api/eu", "/nada"):
+            with self.subTest(caminho=caminho):
+                _, cabecalhos, texto = self.pedir(caminho, cookie=cookie)
+                self.assertEqual(int(cabecalhos["Content-Length"]), len(texto.encode()))
+        _, cabecalhos, _ = self.pedir("/api/perguntar", {"pergunta": "quantos?"}, cookie)
+        self.assertEqual(cabecalhos["Transfer-Encoding"], "chunked")
+
+    def test_recusa_pedido_grande_vazio_ou_que_nao_e_json(self):
+        cookie = self.cookie()
+        grande = {"pergunta": "x" * web.MAXIMO_DO_CORPO}
+        longa = {"pergunta": "x" * (web.MAXIMO_DA_PERGUNTA + 1)}
+        self.assertEqual(self.pedir("/api/perguntar", grande, cookie)[0], 413)
+        self.assertEqual(self.pedir("/api/perguntar", longa, cookie)[0], 400)
+        self.assertEqual(self.pedir("/api/perguntar", {"pergunta": " "}, cookie)[0], 400)
+        self.assertEqual(self.pedir("/api/perguntar", {}, cookie, "text/plain")[0], 415)
+
+    def test_erro_do_modelo_vira_mensagem(self):
+        cookie = self.cookie()
+        with mock.patch.object(modelo, "perguntar", side_effect=modelo.ErroModelo("fechado")):
+            texto = self.pedir("/api/perguntar", {"pergunta": "oi"}, cookie)[2]
+        self.assertIn('"tipo": "erro", "texto": "fechado"', texto)
+        self.assertFalse(web.MODELO_OCUPADO.locked())
+
+    def test_parar_no_navegador_libera_o_modelo(self):
+        def enviar(tipo, texto):
+            raise web.Desconectou
+
+        with self.assertRaises(web.Desconectou):
+            web.atender(web.Sessao("ana", "x"), "oi", enviar)
+        self.assertFalse(web.MODELO_OCUPADO.locked())
+
+
+if __name__ == "__main__":
+    unittest.main()

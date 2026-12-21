@@ -11,11 +11,13 @@ import re
 import tempfile
 import threading
 import unittest
+import urllib.error
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
-from app import armazem, banco, chat, config, memoria, modelo, monitor
+from app import armazem, banco, chat, config, internet, memoria, modelo, monitor
 from app.janela import Conversa, Janela
 from app.tela import Tela
 
@@ -59,6 +61,7 @@ def usar_armazem_de_mentira(teste):
 class TestaFluxo(unittest.TestCase):
     def setUp(self):
         usar_armazem_de_mentira(self)
+        self._trocar(internet, "configurada", return_value=False)  # sem busca de verdade
         resultado = (["count"], [(5,)], False)
         self.consultar = self._trocar(banco, "consultar", return_value=resultado)
         self._trocar(banco, "listar_tabelas", return_value=["produtos"])
@@ -204,6 +207,110 @@ class TestaFluxo(unittest.TestCase):
                 chat.atender(f"pergunta {numero}", historico)
         self.assertEqual(len(historico), chat.MENSAGENS_LEMBRADAS)
         self.assertEqual(historico[-2]["content"], "pergunta 4")
+
+
+class TestaInternet(unittest.TestCase):
+    PAGINA = {"title": "Dólar hoje", "url": "https://exemplo.com/dolar", "content": "R$ 5"}
+
+    def setUp(self):
+        usar_armazem_de_mentira(self)
+        self.env = self._trocar(config, "ler_env", return_value={"TAVILY_API_KEY": "tvly-x"})
+
+    def _trocar(self, alvo, nome, **opcoes):
+        troca = mock.patch.object(alvo, nome, **opcoes)
+        self.addCleanup(troca.stop)
+        return troca.start()
+
+    COTACAO = {"bid": "5.6788", "create_date": "2026-12-21 14:16:21"}
+
+    def _busca(self, paginas):
+        def responder(pedido, timeout):
+            cotacao = isinstance(pedido, str)  # a cotacao e um endereco simples
+            dados = {"USDBRL": self.COTACAO, "EURBRL": self.COTACAO} if cotacao else {
+                "results": paginas}
+            return io.BytesIO(json.dumps(dados).encode("utf-8"))
+
+        return self._trocar(urllib.request, "urlopen", side_effect=responder)
+
+    def test_so_o_texto_digitado_sai_do_computador(self):
+        rede = self._busca([self.PAGINA])
+        perguntar = self._trocar(modelo, "perguntar", return_value="Está R$ 5.")
+        consultar = self._trocar(banco, "consultar")
+        historico = ({"role": "assistant", "content": "faturamento secreto"},)
+        resposta = chat.responder("/web cotação do dólar", historico=historico)
+
+        pedido = rede.call_args.args[0]
+        self.assertEqual(json.loads(pedido.data)["query"], "cotação do dólar")
+        self.assertNotIn("secreto", pedido.data.decode("utf-8"))
+        self.assertEqual(pedido.get_header("Authorization"), "Bearer tvly-x")
+        self.assertIn("R$ 5", perguntar.call_args.args[1])
+        self.assertIn("https://exemplo.com/dolar", resposta)
+        consultar.assert_not_called()
+
+    def test_sem_chave_explica_o_que_fazer(self):
+        self.env.return_value = {}
+        with self.assertRaisesRegex(internet.ErroInternet, "TAVILY_API_KEY"):
+            chat.responder("/web algo")
+
+    def test_cota_esgotada(self):
+        erro = urllib.error.HTTPError(internet.ENDERECO, 432, "", None, io.BytesIO())
+        self.addCleanup(erro.close)
+        self._trocar(urllib.request, "urlopen", side_effect=erro)
+        with self.assertRaisesRegex(internet.ErroInternet, "cota"):
+            internet.pesquisar("algo")
+
+    def test_o_modelo_recebe_a_hora_do_computador(self):
+        relogio = self._trocar(chat, "datetime")
+        relogio.now.return_value = datetime(2026, 12, 21, 14, 15)
+        perguntar = self._trocar(modelo, "perguntar", return_value="São 14:15.")
+        chat.conversar("que horas são?", None)
+        self.assertIn("14:15 de segunda-feira, 21/12/2026", perguntar.call_args.args[0])
+
+    def _perguntas_ao_modelo(self, *respostas):
+        self._trocar(banco, "listar_tabelas", return_value=["produtos"])
+        return self._trocar(modelo, "perguntar", side_effect=list(respostas))
+
+    def test_pesquisa_sozinho_sem_contar_o_que_o_oraculo_respondeu(self):
+        rede = self._busca([self.PAGINA])
+        perguntar = self._perguntas_ao_modelo(
+            SEM_TABELAS, json.dumps({"pesquisa": "cotação do euro"}), "Está R$ 6.")
+        historico = ({"role": "user", "content": "e o dólar?"},
+                     {"role": "assistant", "content": "telefone secreto do cliente"})
+        resposta = chat.responder("e o euro?", historico=historico)
+
+        decisao = perguntar.call_args_list[1]
+        self.assertIn("e o dólar?", decisao.args[0])
+        self.assertNotIn("secreto", decisao.args[0] + str(decisao.kwargs))
+        self.assertEqual(json.loads(rede.call_args.args[0].data)["query"], "cotação do euro")
+        self.assertIn("e o euro?", perguntar.call_args.args[1])
+        self.assertIn("https://exemplo.com/dolar", resposta)
+
+    def test_conversa_comum_nao_vai_para_a_internet(self):
+        rede = self._busca([])
+        self._perguntas_ao_modelo(SEM_TABELAS, json.dumps({"pesquisa": ""}), "Tudo bem!")
+        self.assertEqual(chat.responder("oi"), "Tudo bem!")
+        rede.assert_not_called()
+
+    def test_busca_que_falha_nao_derruba_a_conversa(self):
+        self._trocar(urllib.request, "urlopen", side_effect=OSError("sem rede"))
+        self._perguntas_ao_modelo(SEM_TABELAS, json.dumps({"pesquisa": "x"}), "Sem internet.")
+        self.assertEqual(chat.responder("notícias?"), "Sem internet.")
+
+    def test_moeda_vem_com_a_cotacao_ao_vivo(self):
+        rede = self._busca([self.PAGINA])
+        primeira = internet.pesquisar("cotação do dólar hoje")[0]
+        self.assertEqual(primeira["trecho"], "Dólar comercial: R$ 5,68 em 21/12/2026 às 14:16.")
+        self.assertTrue(rede.call_args_list[0].args[0].endswith("/USD-BRL"))
+        self.assertEqual(internet.cotacao_ao_vivo("horário do comércio"), [])
+
+    def test_avisa_quando_a_cotacao_nao_responde(self):
+        self._trocar(urllib.request, "urlopen", side_effect=OSError("fora do ar"))
+        self.assertIn("não respondeu", internet.cotacao_ao_vivo("euro")[0]["trecho"])
+
+    def test_web_sozinho_nao_pesquisa(self):
+        rede = self._busca([])
+        self.assertEqual(chat.responder("/web"), chat.COMO_PESQUISAR)
+        rede.assert_not_called()
 
 
 class TestaMemoria(unittest.TestCase):

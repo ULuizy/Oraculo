@@ -24,6 +24,44 @@ mudou na memória. Se aparecer *"Respondendo sem consultar o banco"*, a resposta
 dos seus dados. Para ver cada passo da IA, mude `MOSTRAR_PASSOS` para `True` em
 `app/config.py`.
 
+## Chat pela web
+
+A tela fica em `E:\Frontend Oraculo` (fora deste projeto) e o servidor roda neste PC.
+
+1. Dê acesso a alguém de um destes jeitos:
+   - `usuarios.bat convite`: a pessoa clica em **Criar conta** na tela e escolhe nome e senha
+     (10 caracteres ou mais). Cada convite serve para uma pessoa e vale 7 dias.
+   - `usuarios.bat criar ana`: você cria; a senha aparece **uma vez**.
+
+   Cada um troca a própria senha no botão **Senha**. Esqueceu? Rode `usuarios.bat criar NOME`
+   para gerar outra. `usuarios.bat listar` mostra quem existe e `usuarios.bat remover ana` tira
+   o acesso na hora. Depois de 5 senhas erradas seguidas, o nome fica 5 minutos bloqueado.
+2. Rode `web.bat` e deixe a janela aberta. Teste em <http://localhost:8050>.
+3. Para abrir de fora, encaminhe a porta 8050 no túnel. No VS Code: aba **Portas** >
+   **Encaminhar uma porta** > `8050`; depois clique com o botão direito > **Visibilidade da
+   porta** > **Pública**. Envie o endereço `https://...` gerado.
+
+O servidor só atende o próprio PC: de fora, o caminho é o túnel. Cada usuário tem a própria
+memória. Uma pergunta é respondida por vez; as outras esperam na fila.
+
+> **Quem tiver usuário e senha vê todos os dados liberados do banco**, inclusive nomes,
+> e-mails, telefones e mensagens. Crie acesso só para quem pode ver tudo isso, use sempre o
+> endereço `https` do túnel e feche o `web.bat` quando não estiver usando.
+
+## Pesquisar na internet
+
+Pergunte normalmente: quando o assunto é atual (notícias, preços, clima) ou você pede para
+pesquisar, o Oráculo busca sozinho, avisa o que buscou e mostra as páginas usadas. Para forçar
+a busca, comece com `/web`. Dólar, euro, libra e bitcoin vêm de um serviço de cotação ao
+vivo, com o horário.
+
+Precisa de uma chave grátis do [Tavily](https://tavily.com) (1.000 buscas por mês, sem cartão)
+numa linha do arquivo `.env`: `TAVILY_API_KEY=sua_chave`.
+
+> A busca é enviada ao Tavily, que pode guardar e usar o texto. Ela é montada só com o que
+> você digitou, nunca com dados do banco. Como a decisão é do modelo, ele pode errar: não
+> escreva dados de clientes em conversa solta. Sem chave no `.env`, não há busca.
+
 ## Instalar em outro PC (Windows)
 
 Faça à mão, uma vez:
@@ -49,7 +87,7 @@ Versões e licenças: [FERRAMENTAS.md](FERRAMENTAS.md).
 |---|---|---|
 | `.venv\Scripts\python -m unittest` | testa o código e as travas do banco (cria e remove o banco `oraculo_teste`) | PostgreSQL, só para as travas |
 | `.venv\Scripts\python -m testes.avaliar_modelo` | 14 perguntas sobre o banco `loja` | Ollama e PostgreSQL |
-| `.venv\Scripts\python -m testes.avaliar_modelo nemotron-3.5-bolt:e4b` | o mesmo com outro modelo | idem |
+| `.venv\Scripts\python -m testes.avaliar_modelo gemma4:12b` | o mesmo com outro modelo | idem |
 
 ## Pastas
 
@@ -79,10 +117,10 @@ e só o `qwen3:8b` deixou os leads apagados fora da contagem.
 
 | Modelo | Download | Bom para (segundo o fabricante) | Limitações |
 |---|---|---|---|
-| `qwen3:8b` (em uso) | 5,2 GB | uso geral, mais de 100 línguas | mais antigo; só texto |
-| `nemotron-3.5-bolt:e4b` | 7,9 GB | código, raciocínio, ferramentas | contou leads apagados; conversa pior |
+| `qwen3:8b` | 5,2 GB | uso geral, mais de 100 línguas | mais antigo; só texto |
+| `nemotron-3.5-bolt:e4b` | 7,9 GB | código, raciocínio, ferramentas | removido: contou leads apagados e conversava pior |
 | `qwen3.5:9b` | 6,6 a 7,6 GB | uso geral, 201 línguas | não testado |
-| `gemma4:12b` | 7,7 a 8,0 GB | raciocínio e código | não testado |
+| `gemma4:12b` (em uso) | 7,7 a 8,0 GB | raciocínio e código | ainda não avaliado aqui |
 | `mimo-v2.6` | 6,6 a 8,7 GB | código e agentes | não testado |
 | `gpt-oss:20b` | 14 GB | raciocínio e ferramentas | não cabe inteiro em 12 GB |
 

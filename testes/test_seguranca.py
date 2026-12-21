@@ -8,8 +8,9 @@ import io
 import unittest
 from unittest import mock
 
-from app import armazem, banco
+from app import armazem, banco, usuarios
 from scripts import preparar_banco, preparar_memoria
+from scripts import usuarios as cadastro
 
 BANCO_DE_TESTE = "oraculo_teste"
 
@@ -97,6 +98,49 @@ class TestaMemoriaNoBanco(unittest.TestCase):
                 with banco.conectar(*conexao) as aberta:
                     aberta.execute(sql)
 
+    def test_convite_cria_uma_conta_so(self):
+        convite = cadastro.convidar()
+        senha = "uma senha bem longa"
+        for nome, ruim in (("bia", "curta"), ("x", senha), ("bia", "minha bia querida")):
+            with self.subTest(nome=nome, senha=ruim), self.assertRaises(usuarios.ContaRecusada):
+                usuarios.cadastrar(nome, ruim, convite)
+        usuarios.cadastrar("Bia", senha, convite)
+        self.assertTrue(usuarios.conferir("bia", senha))
+        self.assertIsNone(usuarios.conferir("bia", senha + "x"))
+        with self.assertRaisesRegex(usuarios.ContaRecusada, "Convite"):
+            usuarios.cadastrar("caio", senha, convite)
+
+    def test_a_pessoa_troca_a_propria_senha(self):
+        antiga = cadastro.criar("Fabio")
+        with self.assertRaisesRegex(usuarios.ContaRecusada, "atual"):
+            usuarios.trocar_senha("fabio", "errada", "uma senha bem longa")
+        usuarios.trocar_senha("fabio", antiga, "uma senha bem longa")
+        self.assertIsNone(usuarios.conferir("fabio", antiga))
+        self.assertTrue(usuarios.conferir("fabio", "uma senha bem longa"))
+
+    def test_nao_toma_o_nome_de_quem_ja_existe(self):
+        cadastro.criar("Duda")
+        cadastro.remover("duda")
+        armazem.mudar(novas=[("fato", "de quem usa o terminal")])
+        convite = cadastro.convidar()
+        for nome in ("duda", armazem.dono()):
+            with self.subTest(nome=nome), self.assertRaisesRegex(usuarios.ContaRecusada, "uso"):
+                usuarios.cadastrar(nome, "uma senha bem longa", convite)
+        usuarios.cadastrar("eva", "uma senha bem longa", convite)  # o convite nao foi gasto
+
+    def test_o_app_nao_cria_convite_nem_apaga_ou_reativa_usuario(self):
+        senha = cadastro.criar("Ana")
+        self.assertTrue(usuarios.conferir("ana", senha))
+        for sql in (
+            "INSERT INTO convites (codigo_hash, expira_em) VALUES ('x', now())",
+            "UPDATE usuarios SET desativado_em = NULL",
+            "DELETE FROM usuarios",
+        ):
+            with self.subTest(sql=sql), self.assertRaises(banco.ERRO_DE_CONSULTA):
+                with banco.conectar(BANCO_DE_TESTE, armazem.USUARIO, armazem.SENHA) as aberta:
+                    aberta.execute(sql)
+        self.assertTrue(cadastro.remover("ana"))
+        self.assertIsNone(usuarios.conferir("ana", senha))
 
 if __name__ == "__main__":
     unittest.main()

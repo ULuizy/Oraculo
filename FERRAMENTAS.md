@@ -24,8 +24,8 @@ Da biblioteca padrão do Python (sem instalar): `json`, `urllib`, `http.client`,
 ## Modelos de IA (em `C:\Users\luizh\.ollama\models`)
 | Modelo | Tamanho | Situação | Licença |
 |---|---|---|---|
-| `qwen3:8b` | 5,2 GB | em uso | Apache 2.0 |
-| `nemotron-3.5-bolt:e4b` | 7,9 GB | reserva e comparação | OpenMDW 1.1 |
+| `qwen3:8b` | 5,2 GB | reserva e comparação | Apache 2.0 |
+| `gemma4:12b` | 7,7 a 8,0 GB | em uso | não conferida |
 
 ## Dados (em `E:\llm\dados`, não compartilhar)
 | Item | O que é |
@@ -36,6 +36,17 @@ Da biblioteca padrão do Python (sem instalar): `json`, `urllib`, `http.client`,
 | `pg.log`, `restauracao.log` | registros do PostgreSQL |
 
 As senhas geradas ficam em `E:\llm\.env`.
+
+## Tela web (em `E:\Frontend Oraculo`)
+Fonte [VT323](https://github.com/google/fonts/tree/main/ofl/vt323), licença OFL 1.1, copiada
+para `fonte.ttf` para a tela não depender de outro site.
+
+## Serviço externo
+[Tavily](https://tavily.com): busca na internet do comando `/web` (1.000 buscas grátis por
+mês). Usado pela biblioteca padrão, sem instalar nada. Chave em `E:\llm\.env`.
+
+[AwesomeAPI](https://docs.awesomeapi.com.br): cotação ao vivo de dólar, euro, libra e bitcoin,
+sem chave.
 
 ## Mudanças no Windows
 - Ollama instalado; o início automático junto com o Windows foi desativado.

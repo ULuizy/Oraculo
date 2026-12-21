@@ -83,7 +83,7 @@ def mostrar_abertura(banco):
         print(f"{lado}   {conteudo}{' ' * sobra}   {lado}")
     print(pintar(f"╰{borda}╯", VIOLETA))
     print(pintar("  Roda do mouse ou PageUp rolam  ·  Ctrl+C interrompe", CINZA))
-    print(pintar("  /alma e /memoria mostram quem ele é e o que lembra", CINZA))
+    print(pintar("  /alma e /memoria mostram quem ele é e o que lembra; /web pesquisa na internet", CINZA))
 
 
 class TelaMuda:

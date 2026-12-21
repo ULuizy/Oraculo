@@ -9,7 +9,7 @@ import urllib.error
 import urllib.request
 from contextlib import contextmanager
 
-MODELO = "qwen3:8b"  # para trocar de modelo, mude esta linha
+MODELO = "gemma4:12b"  # para trocar de modelo, mude esta linha
 ENDERECO = "http://localhost:11434/api/chat"
 ENDERECO_NA_MEMORIA = "http://localhost:11434/api/ps"
 CONTEXTO = 8192  # quantos tokens o modelo considera de uma vez

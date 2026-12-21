@@ -10,6 +10,9 @@ PG_PORTA = 5432
 USUARIO_LEITURA = "chat_leitura"
 # False = modo quieto: aparecem so o SQL, os avisos e a resposta
 MOSTRAR_PASSOS = False
+# chat pela web: a tela fica fora do projeto; o servidor so atende este computador
+PASTA_DO_FRONT = RAIZ.parent / "Frontend Oraculo"
+PORTA_WEB = 8050
 
 
 def ler_env():

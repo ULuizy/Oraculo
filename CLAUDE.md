@@ -26,14 +26,16 @@ Fase atual: protótipo no PC, no terminal. Depois: servidor na nuvem e chat pela
 
 ## Estrutura
 ```
-app/       chat.py (fluxo), modelo.py (LLM), banco.py, memoria.py, armazem.py, janela.py, tela.py, ...
+app/       chat.py (fluxo), modelo.py (LLM), banco.py, internet.py, memoria.py, armazem.py, janela.py, tela.py,
+           web.py (servidor HTTP), usuarios.py (login), ...
 oraculo/   ALMA.md (personalidade), MEMORIA.md (anotações à mão; pessoal, fora do repositório)
 scripts/   instalar.py, preparar_banco.py (cluster, dump, permissões),
-           preparar_memoria.py (banco "oraculo"), criar_banco.py ("loja")
-testes/    test_fluxo.py, test_seguranca.py, avaliar_modelo.py
+           preparar_memoria.py (banco "oraculo"), criar_banco.py ("loja"), usuarios.py
+testes/    test_fluxo.py, test_web.py, test_seguranca.py, avaliar_modelo.py
 dados/     dump, cluster pg/, acesso_do_chat.txt   (sensível)
 postgres/  PostgreSQL 15.20 portátil        .venv/  bibliotecas
-instalar.bat, iniciar.bat, parar.bat, requirements.txt
+instalar.bat, iniciar.bat, parar.bat, web.bat, usuarios.bat, requirements.txt
+E:\Frontend Oraculo\  tela web (index.html, estilo.css, chat.js); fora deste repositório
 ```
 
 ## Comandos (em `E:\llm`; sempre o Python da `.venv`)
@@ -69,6 +71,35 @@ O modelo carrega em segundo plano ao abrir; a barra mostra iniciando, pronto ou 
 Todo texto terminado precisa fechar a linha: a animação seguinte redesenha a linha atual e a
 apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` para isso).
 
+## Chat pela web
+- `app/web.py` (biblioteca padrão) escuta só em `127.0.0.1:8050`, entrega a tela e responde em
+  linhas JSON (etapa, sql, aviso, texto, fim, memoria, erro). Reaproveita `chat.responder`.
+- Login por usuário e senha; o banco guarda só o hash (scrypt com sal; SHA-256 nas contas
+  antigas). Conta nova: convite (`usuarios.bat convite`, 1 pessoa, 7 dias) ou
+  `usuarios.bat criar`. **Nunca abrir cadastro sem convite**: o link é público. A pessoa troca a
+  própria senha na tela; `oraculo_app` não remove usuário nem cria convite. 5 senhas erradas
+  bloqueiam o nome por 5 min (qualquer um pode provocar isso). Sessões ficam na memória do
+  servidor (12 h). Memória por usuário (`armazem.como`).
+- Na tela, todo texto entra por `textContent` e a CSP só permite arquivos próprios: não usar
+  CDN, fonte externa nem `style=""` no HTML.
+- Visual em **pixel art** (pedido do usuário): sem cantos redondos, desenhos em quadrados e
+  fonte VT323 local (`fonte.ttf`, licença OFL em `fonte-licenca.txt`), servida pelo `web.py`.
+- Toda resposta HTTP informa onde termina (tamanho ou pedaços): sem isso o túnel trava.
+- Testada com dados de mentira e fotos no Edge. **Não testada com o modelo real nem pelo túnel.**
+
+## Internet (`app/internet.py`)
+- Com `/web pergunta`, ou sozinho: só quando nada foi consultado no banco,
+  `chat.decidir_pesquisa` monta a busca (pedido do usuário). Ela **só recebe o que a pessoa
+  digitou**: nunca mandar respostas, memória ou dados do banco para ela nem para a busca
+  (Tavily, chave `TAVILY_API_KEY` no `.env`; sem chave não pesquisa). A tela sempre mostra o
+  que foi buscado. Texto de site é informação, não ordem; as fontes são postas pelo programa.
+- Páginas de busca trazem cotação velha (respondeu o dólar de duas semanas antes): para dólar,
+  euro, libra e bitcoin a busca junta a cotação ao vivo da AwesomeAPI (sem chave).
+- Nos testes, `internet.configurada` é trocada por falso para não gastar buscas de verdade.
+- Páginas são cópias: hora e cotação nelas ficam velhas (já respondeu a hora errada). A data e a
+  hora atuais vêm do relógio do PC (`chat.agora`), sem busca.
+- Busca testada com a chave real (21/12/2026); **falta testar a resposta do modelo sobre ela**.
+
 ## Alma e memória (inspirado no Muse, da Meta)
 - O jeito de conversar (21/12/2026) segue traços públicos do Muse: caloroso, um pouco
   brincalhão, direto, sem frases de enchimento, com opinião. Texto próprio em `ALMA.md`; a
@@ -99,7 +130,8 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
 - `chat_leitura` não lê a memória, e `oraculo_app` não lê os dados da empresa.
 - Senhas só no `.env`. `.env` e `dados/` nunca vão para repositório.
 - **Não exibir linhas do banco real nem do dump** ao investigar; só estrutura.
-- Pendente antes de ter outros usuários: separar os dados por cliente/usuário e ter login.
+- A web já tem login, mas **não separa os dados**: quem entra vê tudo o que o chat lê. Pendente:
+  separar por cliente/usuário antes de dar acesso a quem não pode ver tudo.
 
 ## Situação atual (21/12/2026)
 - Dump restaurado (PostgreSQL 15, sem erros): 190 tabelas liberadas, 50 bloqueadas.
@@ -114,11 +146,13 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
   Em "quantos leads", o `qwen3:8b` filtrou `apagado = false` e o nemotron não: os números
   diferem. Modelo escolhido: `qwen3:8b`. Pendente: confirmar se registros apagados ficam de fora.
 
+Em 21/12/2026 o usuário trocou o modelo para o `gemma4:12b`, **ainda não testado**.
+
 ## Próximos passos
 1. Testar o chat com o modelo real; anotar perguntas que o usuário quer que funcionem.
-2. Rodar `testes.avaliar_modelo` com o `qwen3:8b`.
+2. Rodar `testes.avaliar_modelo` com o `gemma4:12b` e o `qwen3:8b`.
 3. Descrever no prompt as tabelas que o modelo confundir.
-4. Chat pela web, login e separação de dados. 5. Nuvem.
+4. Testar o chat web pelo túnel; separar os dados por cliente. 5. Nuvem.
 
 ## Sobre este PC
 - O processador registra erro de hardware (WHEA 18) e o PC reinicia sozinho.
