@@ -20,6 +20,7 @@ DUMP = config.RAIZ / "dados" / "dump_homologacao.sql.gz"
 RELATORIO = config.RAIZ / "dados" / "acesso_do_chat.txt"
 LOG_RESTAURACAO = config.RAIZ / "dados" / "restauracao.log"
 ADMIN = "postgres"
+SENHAS = ("PG_SENHA_ADMIN", "PG_SENHA_LEITURA", "PG_SENHA_APP")
 
 # O que o chat NUNCA pode ler. Na duvida, bloqueamos.
 TABELAS_BLOQUEADAS = re.compile(
@@ -38,12 +39,17 @@ TIPOS_BLOQUEADOS = {"json", "jsonb"}  # campo livre: pode guardar qualquer coisa
 
 
 def criar_senhas():
-    if not config.ARQUIVO_ENV.exists():
-        config.ARQUIVO_ENV.write_text(
-            f"PG_SENHA_ADMIN={secrets.token_urlsafe(18)}\n"
-            f"PG_SENHA_LEITURA={secrets.token_urlsafe(18)}\n",
-            encoding="utf-8",
-        )
+    """Gera no .env as senhas que ainda faltam; as que ja existem ficam."""
+    existentes = config.ler_env()
+    novas = "".join(
+        f"{nome}={secrets.token_urlsafe(18)}\n" for nome in SENHAS if nome not in existentes
+    )
+    if not novas:
+        return
+    atual = config.ARQUIVO_ENV.read_text(encoding="utf-8") if existentes else ""
+    if atual and not atual.endswith("\n"):
+        atual += "\n"
+    config.ARQUIVO_ENV.write_text(atual + novas, encoding="utf-8")
 
 
 def criar_cluster():
@@ -94,15 +100,23 @@ def restaurar(nome):
         return sum("ERROR:" in linha for linha in log)
 
 
-def criar_usuario_de_leitura():
-    usuario = sql.Identifier(config.USUARIO_LEITURA)
+def criar_usuario(nome, variavel_da_senha):
+    """Cria o usuario no PostgreSQL, ou atualiza a senha se ele ja existe."""
     with conectar_admin("postgres") as conexao:
         existe = conexao.execute(
-            "SELECT 1 FROM pg_roles WHERE rolname = %s", (config.USUARIO_LEITURA,)
+            "SELECT 1 FROM pg_roles WHERE rolname = %s", (nome,)
         ).fetchone()
-        verbo = sql.SQL("ALTER" if existe else "CREATE")
-        senha = sql.Literal(config.ler_env()["PG_SENHA_LEITURA"])
-        conexao.execute(sql.SQL("{} ROLE {} LOGIN PASSWORD {}").format(verbo, usuario, senha))
+        conexao.execute(sql.SQL("{} ROLE {} LOGIN PASSWORD {}").format(
+            sql.SQL("ALTER" if existe else "CREATE"),
+            sql.Identifier(nome),
+            sql.Literal(config.ler_env()[variavel_da_senha]),
+        ))
+
+
+def criar_usuario_de_leitura():
+    criar_usuario(config.USUARIO_LEITURA, "PG_SENHA_LEITURA")
+    usuario = sql.Identifier(config.USUARIO_LEITURA)
+    with conectar_admin("postgres") as conexao:
         for ajuste in (
             "default_transaction_read_only = on",
             "statement_timeout = '15s'",

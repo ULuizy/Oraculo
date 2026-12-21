@@ -8,6 +8,8 @@ PG_BIN = RAIZ / "postgres" / "pgsql" / "bin"
 PG_CLUSTER = RAIZ / "dados" / "pg"  # onde o PostgreSQL guarda os dados
 PG_PORTA = 5432
 USUARIO_LEITURA = "chat_leitura"
+# False = modo quieto: aparecem so o SQL, os avisos e a resposta
+MOSTRAR_PASSOS = False
 
 
 def ler_env():

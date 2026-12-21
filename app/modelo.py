@@ -9,7 +9,7 @@ import urllib.error
 import urllib.request
 from contextlib import contextmanager
 
-MODELO = "nemotron-3.5-bolt:e4b"  # para trocar de modelo, mude esta linha
+MODELO = "qwen3:8b"  # para trocar de modelo, mude esta linha
 ENDERECO = "http://localhost:11434/api/chat"
 ENDERECO_NA_MEMORIA = "http://localhost:11434/api/ps"
 CONTEXTO = 8192  # quantos tokens o modelo considera de uma vez
@@ -23,18 +23,20 @@ class ErroModelo(Exception):
     """Nao deu para falar com o modelo. A mensagem diz o que verificar."""
 
 
-def perguntar(instrucoes, pergunta, formato=None, ao_receber=None, historico=()):
+def perguntar(instrucoes, pergunta, formato=None, ao_receber=None, historico=(),
+              temperatura=0):
     """Envia um prompt ao modelo e devolve o texto da resposta.
 
     "historico" sao as mensagens anteriores da conversa.
     Com "ao_receber", o texto tambem e entregue aos pedacos (streaming).
+    "temperatura" 0 e a resposta mais previsivel; acima disso, mais solta.
     """
     pedido = {
         "model": MODELO,
         "messages": _montar_mensagens(instrucoes, pergunta, list(historico)),
         "stream": ao_receber is not None,
         "think": False,  # sem "pensar em voz alta", para responder mais rapido
-        "options": {"temperature": 0, "num_ctx": CONTEXTO},
+        "options": {"temperature": temperatura, "num_ctx": CONTEXTO},
         "keep_alive": MANTER_CARREGADO,  # recarregar o modelo custa segundos
     }
     if formato:

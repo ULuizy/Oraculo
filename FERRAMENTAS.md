@@ -24,14 +24,14 @@ Da biblioteca padrão do Python (sem instalar): `json`, `urllib`, `http.client`,
 ## Modelos de IA (em `C:\Users\luizh\.ollama\models`)
 | Modelo | Tamanho | Situação | Licença |
 |---|---|---|---|
-| `nemotron-3.5-bolt:e4b` | 7,9 GB | em uso | OpenMDW 1.1 |
-| `qwen3:8b` | 5,2 GB | reserva e comparação | Apache 2.0 |
+| `qwen3:8b` | 5,2 GB | em uso | Apache 2.0 |
+| `nemotron-3.5-bolt:e4b` | 7,9 GB | reserva e comparação | OpenMDW 1.1 |
 
 ## Dados (em `E:\llm\dados`, não compartilhar)
 | Item | O que é |
 |---|---|
 | `dump_homologacao.sql.gz` | cópia original do banco de homologação |
-| `pg/` | os bancos do PostgreSQL: `homologacao` (real) e `loja` (exemplo) |
+| `pg/` | os bancos do PostgreSQL: `homologacao` (real), `oraculo` (memória) e `loja` (exemplo) |
 | `acesso_do_chat.txt` | tabelas e colunas que o chat **não** pode ler |
 | `pg.log`, `restauracao.log` | registros do PostgreSQL |
 
@@ -40,7 +40,10 @@ As senhas geradas ficam em `E:\llm\.env`.
 ## Mudanças no Windows
 - Ollama instalado; o início automático junto com o Windows foi desativado.
 - O PostgreSQL não foi instalado como serviço: só liga quando você manda.
+- O `instalar.bat` cria o atalho `%LOCALAPPDATA%\Microsoft\WindowsApps\oraculo.cmd`
+  (comando `oraculo`).
 
 ## Para remover
 1. Rodar `parar.bat` e apagar a pasta `E:\llm` (leva o PostgreSQL, os bancos e as bibliotecas).
 2. Desinstalar o Ollama pelo Windows e conferir se `C:\Users\luizh\.ollama` foi apagada.
+3. Apagar o atalho `%LOCALAPPDATA%\Microsoft\WindowsApps\oraculo.cmd`.

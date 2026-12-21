@@ -1,25 +1,26 @@
-"""A alma e a memoria do Oraculo: dois arquivos de texto em oraculo/.
+"""A alma e a memoria do Oraculo.
 
-ALMA.md     quem ele e e como fala (voce edita; ele acrescenta no fim)
-MEMORIA.md  o que ele aprendeu nas conversas
+oraculo/ALMA.md     quem ele e e como fala (so voce edita)
+oraculo/MEMORIA.md  anotacoes que voce escreve a mao
+banco "oraculo"     o que ele aprendeu nas conversas (veja armazem.py)
 
-Os dois sao lidos a cada pergunta. Ele so aprende com o que a PESSOA escreve,
+Tudo e lido a cada pergunta. Ele so aprende com o que a PESSOA escreve,
 nunca com os dados do banco.
 """
 
 import json
 
-from app import config, modelo
+from app import armazem, config, modelo
 
 ARQUIVO_ALMA = config.RAIZ / "oraculo" / "ALMA.md"
 ARQUIVO_MEMORIA = config.RAIZ / "oraculo" / "MEMORIA.md"
-CABECALHO_DA_MEMORIA = """# Memória do Oráculo
-
-O que ele guardou das conversas. Você pode editar ou apagar linhas.
-"""
-SECAO_APRENDIDA = "## Aprendido nas conversas"
-MAXIMO_DE_ITENS = 30  # em cada arquivo, para caber no contexto do modelo
+MAXIMO_DE_ITENS = 30  # de cada tipo, para caber no contexto do modelo
 MAXIMO_POR_ITEM = 150  # caracteres
+# tipo da lembranca -> (aviso de que entrou, aviso de que saiu por falta de espaco)
+AVISOS = {
+    "fato": ("guardei", "memória cheia, esqueci a mais antiga"),
+    "jeito": ("mudei meu jeito", "deixei de lado"),
+}
 
 FORMATO = {
     "type": "object",
@@ -31,77 +32,94 @@ FORMATO = {
     "required": ["lembrar", "jeito", "esquecer"],
 }
 
+IDENTIDADE = (
+    "Você é o Oráculo, assistente que conversa em português e consulta "
+    "o banco de dados da empresa, somente para leitura."
+)
+
 
 def ler(arquivo):
     # "utf-8-sig" aceita o arquivo salvo pelo Bloco de Notas
     return arquivo.read_text(encoding="utf-8-sig").strip() if arquivo.exists() else ""
 
 
-def _itens(texto):
-    return [linha[2:].strip() for linha in texto.splitlines() if linha.startswith("- ")]
+def anotacoes():
+    """As linhas "- " que a pessoa escreveu no MEMORIA.md."""
+    linhas = ler(ARQUIVO_MEMORIA).splitlines()
+    return [linha[2:].strip() for linha in linhas if linha.startswith("- ")]
 
 
-def lembrancas():
-    return _itens(ler(ARQUIVO_MEMORIA))
+def _em_lista(textos):
+    return "\n".join(f"- {texto}" for texto in textos)
+
+
+def _de_tipo(lembrancas, tipo):
+    return [item for item in lembrancas if item.tipo == tipo]
+
+
+def _fatos_em_texto(ativas):
+    fatos = [item.texto for item in _de_tipo(ativas, "fato")]
+    return _em_lista([*anotacoes(), *fatos]) or "(nada ainda)"
 
 
 def lembrancas_em_texto():
-    return "\n".join(f"- {item}" for item in lembrancas()) or "(nada ainda)"
+    """O que se sabe sobre a pessoa: anotacoes a mao e fatos aprendidos."""
+    return _fatos_em_texto(armazem.listar())
+
+
+def ja_conhece_a_pessoa():
+    return bool(anotacoes() or armazem.listar())
 
 
 def contexto():
     """O que o modelo le antes de responder."""
-    return f"{ler(ARQUIVO_ALMA)}\n\nO que você lembra da pessoa:\n{lembrancas_em_texto()}"
+    ativas = armazem.listar()
+    partes = [IDENTIDADE, ler(ARQUIVO_ALMA)]
+    jeitos = [item.texto for item in _de_tipo(ativas, "jeito")]
+    if jeitos:
+        partes.append(f"Como a pessoa pediu que você aja:\n{_em_lista(jeitos)}")
+    partes.append(f"O que você lembra da pessoa:\n{_fatos_em_texto(ativas)}")
+    return "\n\n".join(partes)
 
 
-def _gravar(arquivo, inicio, itens):
-    arquivo.parent.mkdir(exist_ok=True)
-    lista = "".join(f"- {item}\n" for item in itens)
-    arquivo.write_text(f"{inicio.strip()}\n\n{lista}", encoding="utf-8")
-
-
-def _acrescentar(itens, novos):
-    """Junta sem repetir. Devolve o que entrou e o que saiu por falta de espaco."""
-    conhecidos = {item.casefold() for item in itens}
-    entraram = []
-    for novo in novos:
-        novo = " ".join(str(novo).split())[:MAXIMO_POR_ITEM]
-        if novo and novo.casefold() not in conhecidos:
-            conhecidos.add(novo.casefold())
-            entraram.append(novo)
-    itens += entraram
-    sairam = itens[:-MAXIMO_DE_ITENS]
-    del itens[:-MAXIMO_DE_ITENS]
-    return entraram, sairam
+def _ineditos(existentes, textos):
+    """Arruma os textos novos e tira os que ja estao guardados."""
+    conhecidos = {item.texto.casefold() for item in existentes}
+    ineditos = []
+    for texto in textos:
+        texto = " ".join(str(texto).split())[:MAXIMO_POR_ITEM]
+        if texto and texto.casefold() not in conhecidos:
+            conhecidos.add(texto.casefold())
+            ineditos.append(texto)
+    return ineditos[-MAXIMO_DE_ITENS:]
 
 
 def guardar(lembrar=(), jeito=(), esquecer=()):
-    """Atualiza os arquivos e devolve uma frase para cada mudanca."""
-    mudancas = []
+    """Atualiza a memoria e devolve uma frase para cada mudanca.
 
-    antigas = lembrancas()
-    apagar = {numero for numero in esquecer if 0 < numero <= len(antigas)}
-    mantidas = [item for numero, item in enumerate(antigas, 1) if numero not in apagar]
-    mudancas += [f"esqueci: {antigas[numero - 1]}" for numero in sorted(apagar)]
-    entraram, sairam = _acrescentar(mantidas, lembrar)
-    mudancas += [f"guardei: {item}" for item in entraram]
-    mudancas += [f"memória cheia, esqueci a mais antiga: {item}" for item in sairam]
-    if apagar or entraram:
-        _gravar(ARQUIVO_MEMORIA, CABECALHO_DA_MEMORIA, mantidas)
-
-    alma, _, aprendido = ler(ARQUIVO_ALMA).partition(SECAO_APRENDIDA)
-    jeitos = _itens(aprendido)
-    entraram, sairam = _acrescentar(jeitos, jeito)
-    mudancas += [f"mudei meu jeito: {item}" for item in entraram]
-    mudancas += [f"deixei de lado: {item}" for item in sairam]
-    if entraram:
-        _gravar(ARQUIVO_ALMA, f"{alma.strip()}\n\n{SECAO_APRENDIDA}", jeitos)
+    "esquecer" sao os numeros (id) das lembrancas.
+    """
+    ativas = armazem.listar()
+    saem = [item for item in ativas if item.id in set(esquecer)]
+    mudancas = [f"esqueci: {item.texto}" for item in saem]
+    novas = []
+    for tipo, textos in (("fato", lembrar), ("jeito", jeito)):
+        restantes = [item for item in _de_tipo(ativas, tipo) if item not in saem]
+        entram = _ineditos(restantes, textos)
+        excesso = max(len(restantes) + len(entram) - MAXIMO_DE_ITENS, 0)
+        entrou, saiu = AVISOS[tipo]
+        mudancas += [f"{entrou}: {texto}" for texto in entram]
+        mudancas += [f"{saiu}: {item.texto}" for item in restantes[:excesso]]
+        saem += restantes[:excesso]
+        novas += [(tipo, texto) for texto in entram]
+    if saem or novas:
+        armazem.mudar([item.id for item in saem], novas)
     return mudancas
 
 
 def aprender(mensagem):
     """Pede ao modelo o que vale guardar da mensagem e guarda."""
-    numeradas = "\n".join(f"{n}. {item}" for n, item in enumerate(lembrancas(), 1))
+    numeradas = "\n".join(f"{item.id}. {item.texto}" for item in armazem.listar())
     instrucoes = f"""Você cuida da memória de um assistente. Leia a mensagem que a pessoa
 acabou de escrever e separe só o que vale para conversas futuras.
 
@@ -118,3 +136,26 @@ Lembranças atuais:
 {numeradas or "(nenhuma)"}"""
     resposta = json.loads(modelo.perguntar(instrucoes, mensagem, formato=FORMATO))
     return guardar(resposta["lembrar"], resposta["jeito"], resposta["esquecer"])
+
+
+def _data(momento):
+    return f"{momento:%d/%m/%Y}"
+
+
+def relatorio():
+    """O que a pessoa ve com /memoria: anotacoes, o aprendido e o historico."""
+    tudo = armazem.listar(historico=True)
+    partes = (
+        ("Suas anotações (oraculo/MEMORIA.md)", anotacoes()),
+        ("O que aprendi", [
+            f"{item.texto} ({_data(item.criada_em)})"
+            for item in tudo if not item.esquecida_em
+        ]),
+        ("Esquecido (fica no histórico)", [
+            f"{item.texto} ({_data(item.criada_em)} a {_data(item.esquecida_em)})"
+            for item in tudo if item.esquecida_em
+        ]),
+    )
+    return "\n\n".join(
+        f"{titulo}:\n{_em_lista(itens) or '(nada)'}" for titulo, itens in partes
+    )

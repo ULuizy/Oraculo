@@ -1,0 +1,46 @@
+# Memória do Oráculo
+
+<!-- Anotações que você escreve à mão: o Oráculo lê as linhas que começam com hífen e nunca altera este arquivo. O que ele aprende nas conversas fica no banco; digite /memoria no chat. -->
+
+## Quem é você
+
+<!--
+Nome, cargo e o que você faz na empresa.
+Para que você usa o Oráculo.
+-->
+
+## Como você gosta das respostas
+
+<!--
+Curto ou detalhado, tabelas ou texto corrido — o que você já pediu.
+O que você pediu para lembrar ou para esquecer.
+-->
+
+## A empresa e o banco
+
+<!--
+O que o banco cobre e quais tabelas e assuntos importam para você.
+O que os dados significam na prática.
+-->
+
+## Definições e regras do negócio
+
+<!--
+O que cada termo quer dizer aqui (ex.: o que conta como lead, venda ou cliente ativo).
+Regras que você já explicou e valem para as próximas perguntas.
+-->
+
+## Coisas para lembrar
+
+<!--
+Compromissos, prazos e fatos que você pediu para guardar.
+-->
+
+---
+
+### Como registrar aqui
+
+<!--
+Uma linha por fato, começando com hífen e espaço, fora destes comentários.
+Nunca guarde senhas, tokens, chaves ou dados de acesso.
+-->

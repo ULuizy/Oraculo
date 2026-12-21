@@ -7,13 +7,15 @@ Para rodar (na pasta do projeto):  .venv\\Scripts\\python -m unittest
 import contextlib
 import io
 import json
+import re
 import tempfile
 import threading
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
-from app import banco, chat, memoria, modelo, monitor
+from app import armazem, banco, chat, config, memoria, modelo, monitor
 from app.janela import Conversa, Janela
 from app.tela import Tela
 
@@ -27,8 +29,36 @@ def modelo_de_mentira(*respostas):
     return mock.patch.object(modelo, "perguntar", side_effect=respostas)
 
 
+class ArmazemDeMentira:
+    """A memoria numa lista, com as mesmas funcoes de app/armazem.py."""
+
+    def __init__(self):
+        self.itens = []
+
+    def listar(self, historico=False):
+        return [i for i in self.itens if historico or not i.esquecida_em]
+
+    def mudar(self, esquecer=(), novas=()):
+        self.itens = [
+            i._replace(esquecida_em=datetime.now()) if i.id in esquecer else i
+            for i in self.itens
+        ]
+        for tipo, texto in novas:
+            numero = len(self.itens) + 1
+            self.itens.append(armazem.Lembranca(numero, tipo, texto, datetime.now(), None))
+
+
+def usar_armazem_de_mentira(teste):
+    falso = ArmazemDeMentira()
+    for nome in ("listar", "mudar"):
+        troca = mock.patch.object(armazem, nome, getattr(falso, nome))
+        troca.start()
+        teste.addCleanup(troca.stop)
+
+
 class TestaFluxo(unittest.TestCase):
     def setUp(self):
+        usar_armazem_de_mentira(self)
         resultado = (["count"], [(5,)], False)
         self.consultar = self._trocar(banco, "consultar", return_value=resultado)
         self._trocar(banco, "listar_tabelas", return_value=["produtos"])
@@ -71,7 +101,8 @@ class TestaFluxo(unittest.TestCase):
 
     def test_mostra_as_etapas_e_o_sql(self):
         saida = io.StringIO()
-        with modelo_de_mentira(TABELAS, SQL, "São 5."), contextlib.redirect_stdout(saida):
+        with mock.patch.object(config, "MOSTRAR_PASSOS", True), \
+                modelo_de_mentira(TABELAS, SQL, "São 5."), contextlib.redirect_stdout(saida):
             tela = Tela()
             chat.responder("?", tela)
             tela.encerrar()
@@ -79,9 +110,74 @@ class TestaFluxo(unittest.TestCase):
                        "1  SELECT count(*)", "2  FROM produtos"):
             self.assertIn(trecho, saida.getvalue())
 
-    def test_encurta_resultado_grande(self):
+    def test_modo_quieto_esconde_etapas_mas_mostra_o_sql(self):
+        saida = io.StringIO()
+        with modelo_de_mentira(TABELAS, SQL, "São 5."), contextlib.redirect_stdout(saida):
+            tela = Tela()
+            chat.responder("?", tela)
+            tela.encerrar()
+        texto = saida.getvalue()
+        self.assertNotIn("gerar_sql(", texto)
+        self.assertNotIn("tokens lidos", texto)
+        self.assertNotIn("no total", texto)
+        self.assertIn("1  SELECT count(*)", texto)
+
+    def test_modo_quieto_avisa_quando_nao_consulta_o_banco(self):
+        saida = io.StringIO()
+        with modelo_de_mentira('{"tabelas": []}', "Oi!"), contextlib.redirect_stdout(saida):
+            chat.responder("oi", Tela())
+        self.assertIn("Respondendo sem consultar o banco", saida.getvalue())
+
+    def test_modo_quieto_mostra_o_que_mudou_na_memoria(self):
+        self._trocar(memoria, "aprender", return_value=["guardei: Mora em Natal"])
         saida = io.StringIO()
         with contextlib.redirect_stdout(saida):
+            chat.atualizar_memoria("moro em Natal")
+        self.assertIn("guardei: Mora em Natal", saida.getvalue())
+
+    def perguntar_na_janela(self, tabelas, resposta, guardar=(), interromper=False):
+        """Faz uma pergunta inteira e devolve o texto que fica na janela, sem cores."""
+
+        def perguntar(instrucoes, pergunta, formato=None, ao_receber=None, **_):
+            if ao_receber:
+                for pedaco in resposta.splitlines(keepends=True):
+                    ao_receber(pedaco)
+                if interromper:
+                    raise KeyboardInterrupt
+                return resposta
+            if "tabelas" in formato["properties"]:
+                return tabelas
+            if "sql" in formato["properties"]:
+                return SQL
+            return json.dumps({"lembrar": list(guardar), "jeito": [], "esquecer": []})
+
+        self._trocar(modelo, "esta_carregado", return_value=True)
+        conversa = Conversa()
+        with mock.patch.object(modelo, "perguntar", perguntar):
+            with contextlib.redirect_stdout(conversa):
+                chat.atender("?", [])
+        return re.sub("\033\\[[0-9;]*m", "", "\n".join(conversa.linhas))
+
+    def test_resposta_continua_na_tela_depois_da_memoria(self):
+        for passos in (False, True):
+            for tabelas in (TABELAS, SEM_TABELAS):
+                with self.subTest(passos=passos, tabelas=tabelas), \
+                        mock.patch.object(config, "MOSTRAR_PASSOS", passos):
+                    texto = self.perguntar_na_janela(tabelas, "Primeira.\nÚltima.")
+                    self.assertIn("♦ Primeira.\n  Última.\n", texto)
+
+    def test_memoria_aparece_abaixo_da_resposta(self):
+        texto = self.perguntar_na_janela(SEM_TABELAS, "Anotado.", guardar=["Mora em Natal"])
+        self.assertLess(texto.index("Anotado."), texto.index("guardei: Mora em Natal"))
+
+    def test_aviso_de_interrompido_fica_em_outra_linha(self):
+        texto = self.perguntar_na_janela(SEM_TABELAS, "Começo", interromper=True)
+        self.assertIn("Começo\n(interrompido)", texto)
+
+    def test_encurta_resultado_grande(self):
+        saida = io.StringIO()
+        with mock.patch.object(config, "MOSTRAR_PASSOS", True), \
+                contextlib.redirect_stdout(saida):
             Tela().detalhe("\n".join(str(n) for n in range(20)))
         self.assertIn("(+8 linhas)", saida.getvalue())
 
@@ -112,32 +208,46 @@ class TestaFluxo(unittest.TestCase):
 
 class TestaMemoria(unittest.TestCase):
     def setUp(self):
+        usar_armazem_de_mentira(self)
         pasta = tempfile.TemporaryDirectory()
         self.addCleanup(pasta.cleanup)
         for nome, arquivo in (("ARQUIVO_ALMA", "ALMA.md"), ("ARQUIVO_MEMORIA", "MEMORIA.md")):
             troca = mock.patch.object(memoria, nome, Path(pasta.name) / arquivo)
             troca.start()
             self.addCleanup(troca.stop)
-        memoria.ARQUIVO_ALMA.write_text(
-            "# Alma\n- Sou o Oráculo.\n\n## Aprendido nas conversas\n", encoding="utf-8"
-        )
+        memoria.ARQUIVO_ALMA.write_text("# Alma\n- Sou o Oráculo.\n", encoding="utf-8")
 
-    def test_guarda_sem_repetir_e_esquece_pelo_numero(self):
+    def ativas(self):
+        return [item.texto for item in armazem.listar()]
+
+    def test_guarda_sem_repetir_e_esquece_sem_apagar(self):
         memoria.guardar(lembrar=["Gosta de tabelas", "Mora em Natal"])
         self.assertEqual(memoria.guardar(lembrar=["gosta de  tabelas"]), [])
         self.assertEqual(memoria.guardar(esquecer=[1, 99]), ["esqueci: Gosta de tabelas"])
-        self.assertEqual(memoria.lembrancas(), ["Mora em Natal"])
+        self.assertEqual(self.ativas(), ["Mora em Natal"])
+        historico = memoria.relatorio().split("Esquecido")[1]
+        self.assertIn("Gosta de tabelas", historico)
 
-    def test_jeito_entra_no_fim_da_alma_sem_apagar_o_resto(self):
-        memoria.guardar(jeito=["Responder em tópicos"])
+    def test_jeito_vai_para_o_modelo_sem_mudar_a_alma(self):
         alma = memoria.ler(memoria.ARQUIVO_ALMA)
-        self.assertIn("- Sou o Oráculo.", alma)
-        self.assertTrue(alma.endswith("- Responder em tópicos"))
+        memoria.guardar(jeito=["Responder em tópicos"])
+        self.assertEqual(memoria.ler(memoria.ARQUIVO_ALMA), alma)
+        self.assertIn("aja:\n- Responder em tópicos", memoria.contexto())
+        self.assertNotIn("tópicos", memoria.lembrancas_em_texto())
+
+    def test_junta_anotacoes_a_mao_sem_mexer_no_arquivo(self):
+        texto = "## Regras\n\n- Lead apagado não conta\n\n<!-- exemplo -->\n"
+        memoria.ARQUIVO_MEMORIA.write_text(texto, encoding="utf-8")
+        memoria.guardar(lembrar=["Mora em Natal"])
+        self.assertEqual(memoria.lembrancas_em_texto(),
+                         "- Lead apagado não conta\n- Mora em Natal")
+        self.assertEqual(memoria.ARQUIVO_MEMORIA.read_text(encoding="utf-8"), texto)
 
     def test_avisa_quando_a_memoria_enche(self):
         memoria.guardar(lembrar=[f"fato {n}" for n in range(memoria.MAXIMO_DE_ITENS)])
         self.assertIn("memória cheia, esqueci a mais antiga: fato 0",
                       memoria.guardar(lembrar=["fato novo"]))
+        self.assertEqual(len(self.ativas()), memoria.MAXIMO_DE_ITENS)
 
     def test_alma_e_memoria_vao_para_o_modelo(self):
         memoria.guardar(lembrar=["O nome da pessoa é Ana"])
@@ -146,6 +256,23 @@ class TestaMemoria(unittest.TestCase):
         instrucoes = perguntar.call_args.args[0]
         self.assertIn("Sou o Oráculo", instrucoes)
         self.assertIn("O nome da pessoa é Ana", instrucoes)
+
+    def test_se_apresenta_so_para_quem_ainda_nao_conhece(self):
+        historico, saida = [], io.StringIO()
+        with contextlib.redirect_stdout(saida):
+            chat.cumprimentar(historico)
+            memoria.guardar(lembrar=["O nome da pessoa é Ana"])
+            chat.cumprimentar(historico)
+        self.assertEqual(saida.getvalue().count("eu sou o Oráculo"), 1)
+        self.assertEqual(historico, [{"role": "assistant", "content": chat.SAUDACAO}])
+
+    def test_so_o_bate_papo_usa_temperatura(self):
+        with modelo_de_mentira("Oi!") as perguntar:
+            chat.conversar("oi", None)
+        self.assertEqual(perguntar.call_args.kwargs["temperatura"], chat.TEMPERATURA_DA_CONVERSA)
+        with modelo_de_mentira(SEM_TABELAS) as perguntar:
+            chat.escolher_tabelas("oi")
+        self.assertNotIn("temperatura", perguntar.call_args.kwargs)
 
     def test_aprende_com_a_resposta_do_modelo(self):
         escolha = json.dumps({"lembrar": ["Trabalha com leads"], "jeito": [], "esquecer": []})

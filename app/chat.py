@@ -19,6 +19,12 @@ TENTATIVAS = 2
 MAXIMO_DE_TABELAS = 5
 MENSAGENS_LEMBRADAS = 6  # 3 perguntas e 3 respostas
 MAXIMO_POR_VALOR = 200  # caracteres de cada campo enviado ao modelo
+# so o bate-papo fica solto; tabelas, SQL, numeros e memoria continuam em 0
+TEMPERATURA_DA_CONVERSA = 0.7
+SAUDACAO = (
+    "Oi, eu sou o Oráculo. Antes de tudo: como você se chama e o que você mais quer "
+    "descobrir nos dados? Se preferir, já pode mandar a pergunta."
+)
 
 FORMATO_TABELAS = {
     "type": "object",
@@ -32,13 +38,16 @@ FORMATO_SQL = {
 }
 
 CONVERSA = """Responda em português.
-Nesta resposta nenhuma consulta foi feita: nunca invente números, nomes ou
-registros da empresa. Se a pessoa queria um dado, peça que ela diga de qual
-assunto (por exemplo leads, clientes ou campanhas).
+Agora é conversa entre colegas: responda ao que a pessoa disse e termine no assunto
+dela, com um comentário seu ou uma pergunta sobre o que ela contou.
+Nada foi consultado: não cite de cabeça números, nomes ou registros da empresa.
 O programa guarda sozinho o que vale lembrar: se pedirem para lembrar ou
 esquecer algo, só confirme em uma frase."""
-# o que a pessoa digita para ver os arquivos do Oraculo
-COMANDOS = {"/alma": memoria.ARQUIVO_ALMA, "/memoria": memoria.ARQUIVO_MEMORIA}
+# o que a pessoa digita para ver a alma e a memoria do Oraculo
+COMANDOS = {
+    "/alma": lambda: memoria.ler(memoria.ARQUIVO_ALMA),
+    "/memoria": memoria.relatorio,
+}
 
 
 class ConsultaFalhou(Exception):
@@ -119,7 +128,7 @@ def buscar_dados(pergunta, tela=MUDA, historico=()):
         raise ConsultaFalhou(falha) from falha
     tela.concluir(consumo_da_ia())
     if not tabelas:
-        tela.detalhe("não precisa do banco")
+        tela.detalhe("Respondendo sem consultar o banco", sempre=True)
         return "", [], [], False
     tela.detalhe(f"usa: {', '.join(tabelas)}")
 
@@ -136,7 +145,8 @@ def buscar_dados(pergunta, tela=MUDA, historico=()):
             sql = gerar_sql(pergunta, descricao, historico, erro)
             tela.concluir(consumo_da_ia())
             if not sql:
-                tela.detalhe("essas tabelas não respondem a pergunta")
+                tela.detalhe("Respondendo sem consultar o banco: essas tabelas "
+                             "não respondem a pergunta", sempre=True)
                 return "", [], [], False
             tela.detalhe(quebrar_sql(sql), sql=True)
 
@@ -174,7 +184,8 @@ def conversar(pergunta, escrever, historico=()):
     """Responde sem usar o banco."""
     instrucoes = f"{memoria.contexto()}\n\n{CONVERSA}"  # as regras ficam por ultimo
     return modelo.perguntar(
-        instrucoes, pergunta, ao_receber=escrever, historico=historico
+        instrucoes, pergunta, ao_receber=escrever, historico=historico,
+        temperatura=TEMPERATURA_DA_CONVERSA,
     )
 
 
@@ -194,11 +205,19 @@ def responder(pergunta, tela=MUDA, historico=()):
     return resposta
 
 
+def mostrar(comando):
+    """Mostra o resultado de /alma ou /memoria."""
+    try:
+        print(f"\n{comando() or 'Ainda não há nada guardado.'}")
+    except (banco.ErroBanco, OSError) as erro:
+        print(f"\n{erro}")
+
+
 def atender(pergunta, historico):
     """Responde na tela e guarda a conversa, sem deixar um erro derrubar o chat."""
-    arquivo = COMANDOS.get(pergunta.lower())
-    if arquivo:
-        print(f"\n{memoria.ler(arquivo) or 'Ainda não há nada guardado.'}")
+    comando = COMANDOS.get(pergunta.lower())
+    if comando:
+        mostrar(comando)
         return
     tela = Tela()
     try:
@@ -227,8 +246,10 @@ def atualizar_memoria(pergunta):
         tela.passo("Vendo o que vale lembrar", "aprender()")
         mudancas = memoria.aprender(pergunta)
         tela.concluir(consumo_da_ia())
-        tela.detalhe("\n".join(mudancas) or "nada novo")
-    except (modelo.ErroModelo, OSError, ValueError, KeyError, TypeError) as erro:
+        # o que mudou na memoria aparece mesmo no modo quieto
+        tela.detalhe("\n".join(mudancas) or "nada novo", sempre=bool(mudancas))
+    except (modelo.ErroModelo, banco.ErroBanco, OSError, ValueError, KeyError,
+            TypeError) as erro:
         tela.encerrar(f"Não consegui atualizar a memória: {erro}")
 
 
@@ -254,6 +275,20 @@ def ligar_servicos():
         tela.encerrar(f"Não consegui ligar tudo: {erro}")
 
 
+def cumprimentar(historico):
+    """Na primeira conversa, o Oraculo se apresenta e puxa assunto."""
+    try:
+        if memoria.ja_conhece_a_pessoa():
+            return
+    except banco.ErroBanco as erro:
+        print(f"\n{erro}")
+        return
+    Tela().escrever(SAUDACAO)
+    print()
+    # entra no historico para o modelo entender a resposta da pessoa
+    historico.append({"role": "assistant", "content": SAUDACAO})
+
+
 def main():
     situacao = Monitor()
     historico = []
@@ -261,6 +296,7 @@ def main():
     def preparar():
         mostrar_abertura(banco.NOME_BANCO)
         ligar_servicos()
+        cumprimentar(historico)
         situacao.iniciar()  # ja vai carregando o modelo enquanto a pessoa digita
 
     def responder_na_janela(pergunta):

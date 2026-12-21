@@ -15,6 +15,8 @@ import sys
 import threading
 import time
 
+from app import config
+
 # (olho, parte do nome ORÁCULO) em cada linha
 LOGO = [
     (" ▄▀▀▀▄ ", "        ▄▀"),
@@ -93,7 +95,7 @@ class TelaMuda:
     def concluir(self, info="", falhou=False):
         pass
 
-    def detalhe(self, texto, sql=False):
+    def detalhe(self, texto, sql=False, sempre=False):
         pass
 
     def escrever(self, pedaco):
@@ -128,6 +130,10 @@ class Tela:
             self.animacao.join()
             self.animacao = None
             print(f"\r{' ' * self._largura()}\r", end="")
+        if not config.MOSTRAR_PASSOS:
+            # modo quieto: some com o registro da etapa, fica so a resposta
+            self.atual = None
+            return
         titulo, chamada, comeco = self.atual
         resumo = " · ".join(filter(None, [titulo, info, f"{time.time() - comeco:.1f}s"]))
         marca = pintar("●", FUNDO_VERMELHO if falhou else FUNDO_VERDE)
@@ -135,9 +141,16 @@ class Tela:
         print(pintar(f"  └ {resumo}", FUNDO), flush=True)
         self.atual = None
 
-    def detalhe(self, texto, sql=False):
-        """Mostra o que a etapa produziu; SQL ganha numero de linha e cores."""
+    def detalhe(self, texto, sql=False, sempre=False):
+        """Mostra o que a etapa produziu; SQL ganha numero de linha e cores.
+
+        No modo quieto so aparecem o SQL e o que for marcado com "sempre".
+        """
         self.concluir()
+        if not (config.MOSTRAR_PASSOS or sql or sempre):
+            return
+        if not config.MOSTRAR_PASSOS:
+            print()  # sem o registro da etapa, separa do que veio antes
         linhas = texto.splitlines()
         escondidas = len(linhas) - MAXIMO_DE_LINHAS_DO_DETALHE
         linhas = linhas[:MAXIMO_DE_LINHAS_DO_DETALHE]
@@ -164,7 +177,10 @@ class Tela:
         """Fecha a resposta e mostra um aviso, se houver."""
         self.concluir(falhou=bool(aviso))
         if self.respondendo:
-            print("\n" + pintar(f"  {time.time() - self.inicio:.1f}s no total", FUNDO))
+            # termina a linha da resposta: a proxima animacao a apagaria
+            print()
+            if config.MOSTRAR_PASSOS:
+                print(pintar(f"  {time.time() - self.inicio:.1f}s no total", FUNDO))
         if aviso:
             print(aviso)
 

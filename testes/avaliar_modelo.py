@@ -11,7 +11,7 @@ import time
 from datetime import date
 from decimal import Decimal
 
-from app import banco, chat, memoria, modelo
+from app import armazem, banco, chat, memoria, modelo
 
 # (pergunta, resposta esperada). A resposta pode ser:
 #   um valor        -> precisa estar na PRIMEIRA linha do resultado
@@ -77,6 +77,7 @@ def main():
     banco.NOME_BANCO = "loja"  # o gabarito e o da lojinha
     # a nota nao pode depender do que esta guardado na memoria
     memoria.ARQUIVO_MEMORIA = memoria.ARQUIVO_MEMORIA.with_name("sem-memoria")
+    armazem.listar = lambda historico=False: []
     if len(sys.argv) > 1:
         modelo.MODELO = sys.argv[1]
     print(f"Modelo: {modelo.MODELO}\n")

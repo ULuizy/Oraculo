@@ -11,24 +11,35 @@ pergunta → precisa do banco?
 
 ## Como usar
 
-- **Iniciar:** dois cliques em `iniciar.bat` (liga o PostgreSQL e o Ollama e abre o chat).
+- **Iniciar:** dois cliques em `iniciar.bat` (liga o PostgreSQL e o Ollama e abre o chat),
+  ou digite `oraculo` no terminal, em qualquer pasta.
+  O comando é o arquivo `%LOCALAPPDATA%\Microsoft\WindowsApps\oraculo.cmd`, criado pelo
+  `instalar.bat`. Se a pasta do projeto mudar de lugar, rode o `instalar.bat` de novo.
 - **Sair do chat:** digite `sair`.
 - **Desligar:** dois cliques em `parar.bat`.
 
 No alto fica o logo do ORÁCULO; embaixo, a caixa de texto com o modelo em uso e se ele
-está iniciando, pronto ou fora da memória. A tela mostra cada passo da IA, inclusive o SQL usado. Se aparecer *"Respondendo sem
-consultar o banco"*, a resposta **não** vem dos seus dados.
+está iniciando, pronto ou fora da memória. A tela mostra o SQL usado, a resposta e o que
+mudou na memória. Se aparecer *"Respondendo sem consultar o banco"*, a resposta **não** vem
+dos seus dados. Para ver cada passo da IA, mude `MOSTRAR_PASSOS` para `True` em
+`app/config.py`.
 
-## Instalar do zero
+## Instalar em outro PC (Windows)
 
-```powershell
-ollama pull nemotron-3.5-bolt:e4b
-python -m venv .venv
-.venv\Scripts\python -m pip install -r requirements.txt
-# PostgreSQL 15 portátil (zip da EDB) extraído em postgres\pgsql
-.venv\Scripts\python -m scripts.preparar_banco   # precisa do dump em dados\
-.venv\Scripts\python -m scripts.criar_banco      # banco de exemplo "loja"
-```
+Faça à mão, uma vez:
+1. Instale o [Python](https://www.python.org/downloads/) (marque *Add python.exe to PATH*) e o
+   [Ollama](https://ollama.com/download).
+2. Copie a pasta do projeto.
+3. Extraia o PostgreSQL 15 portátil (zip da EDB) em `postgres\pgsql`.
+4. Copie o dump para `dados\dump_homologacao.sql.gz` (tem dados da empresa: transfira com
+   cuidado).
+
+Depois dê dois cliques em `instalar.bat`. Ele monta a `.venv`, instala as bibliotecas, baixa o
+modelo, restaura o banco, aplica as permissões e cria o comando `oraculo`. Se faltar algo, ele
+diz o quê; pode rodar quantas vezes precisar.
+
+Só para avaliar modelos, crie também o banco de exemplo:
+`.venv\Scripts\python -m scripts.criar_banco`.
 
 Versões e licenças: [FERRAMENTAS.md](FERRAMENTAS.md).
 
@@ -36,16 +47,16 @@ Versões e licenças: [FERRAMENTAS.md](FERRAMENTAS.md).
 
 | Comando (em `E:\llm`) | O que faz | Precisa de |
 |---|---|---|
-| `.venv\Scripts\python -m unittest` | testa o código e as travas do banco | PostgreSQL, só para as travas |
+| `.venv\Scripts\python -m unittest` | testa o código e as travas do banco (cria e remove o banco `oraculo_teste`) | PostgreSQL, só para as travas |
 | `.venv\Scripts\python -m testes.avaliar_modelo` | 14 perguntas sobre o banco `loja` | Ollama e PostgreSQL |
-| `.venv\Scripts\python -m testes.avaliar_modelo qwen3:8b` | o mesmo com outro modelo | idem |
+| `.venv\Scripts\python -m testes.avaliar_modelo nemotron-3.5-bolt:e4b` | o mesmo com outro modelo | idem |
 
 ## Pastas
 
 | Pasta | Conteúdo |
 |---|---|
-| `app/` | o chat: `chat.py` (fluxo), `modelo.py` (IA), `banco.py`, `tela.py`, `config.py` |
-| `scripts/` | preparar o banco real e o de exemplo |
+| `app/` | o chat: `chat.py` (fluxo), `modelo.py` (IA), `banco.py`, `memoria.py`, `armazem.py`, `tela.py`, `config.py` |
+| `scripts/` | instalar e preparar os bancos (real, memória e exemplo) |
 | `testes/` | testes do código, das travas e avaliação do modelo |
 | `dados/` | dump, bancos e relatório de acesso (dados sensíveis) |
 | `postgres/`, `.venv/` | PostgreSQL e bibliotecas do projeto |
@@ -68,14 +79,14 @@ e só o `qwen3:8b` deixou os leads apagados fora da contagem.
 
 | Modelo | Download | Bom para (segundo o fabricante) | Limitações |
 |---|---|---|---|
-| `nemotron-3.5-bolt:e4b` (em uso) | 7,9 GB | código, raciocínio, ferramentas | contou leads apagados no teste |
-| `qwen3:8b` | 5,2 GB | uso geral, mais de 100 línguas | mais antigo; só texto |
+| `qwen3:8b` (em uso) | 5,2 GB | uso geral, mais de 100 línguas | mais antigo; só texto |
+| `nemotron-3.5-bolt:e4b` | 7,9 GB | código, raciocínio, ferramentas | contou leads apagados; conversa pior |
 | `qwen3.5:9b` | 6,6 a 7,6 GB | uso geral, 201 línguas | não testado |
 | `gemma4:12b` | 7,7 a 8,0 GB | raciocínio e código | não testado |
 | `mimo-v2.6` | 6,6 a 8,7 GB | código e agentes | não testado |
 | `gpt-oss:20b` | 14 GB | raciocínio e ferramentas | não cabe inteiro em 12 GB |
 
-Trocar de modelo: `ollama pull nome`, mudar `MODELO` em `app/modelo.py` (e em `parar.bat`)
+Trocar de modelo: `ollama pull nome`, mudar `MODELO` em `app/modelo.py`
 e rodar a avaliação.
 
 Alternativa paga por API, sem depender da placa: Claude Haiku 5.5 (a partir de US$ 0,10 /
@@ -94,8 +105,16 @@ saem do seu computador e o código precisa ser adaptado.
 - Os dados são a cópia do dump: não se atualizam sozinhos.
 
 ## Alma e memória
+O jeito de conversar é inspirado no Muse, da Meta: caloroso, direto, um pouco brincalhão e
+com opinião. Na primeira conversa ele se apresenta e pergunta seu nome. Diferente do Muse, ele
+só lê o banco: não age em outros apps, não acessa a internet e não manda avisos.
+
 - `oraculo/ALMA.md`: quem o Oráculo é e como fala. Edite à vontade; vale na próxima pergunta.
-- `oraculo/MEMORIA.md`: o que ele aprendeu sobre você. Edite ou apague linhas.
-- No chat, `/alma` e `/memoria` mostram os dois. Pode dizer "lembre que..." ou "esqueça...".
+- `oraculo/MEMORIA.md`: suas anotações à mão. O Oráculo lê as linhas que começam com `- ` e
+  nunca altera o arquivo. Texto entre `<!--` e `-->` serve de orientação.
+- **O que ele aprende** fica no banco `oraculo`, separado dos dados da empresa, com data e por
+  usuário do Windows. Pode dizer "lembre que..." ou "esqueça...". Esquecer não apaga: o item
+  vai para o histórico. Esse banco fica em `dados/`: faça backup da pasta para não perdê-lo.
+- No chat, `/alma` mostra a personalidade; `/memoria`, as anotações, o aprendido e o histórico.
 - Depois de cada resposta há um passo a mais (o modelo decide o que guardar), então a próxima
   pergunta espera um pouco. Um modelo pequeno pode guardar coisa errada: confira de vez em quando.
