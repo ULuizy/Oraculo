@@ -2,6 +2,7 @@
 
 oraculo/ALMA.md     quem ele e e como fala (so voce edita)
 oraculo/MEMORIA.md  anotacoes que voce escreve a mao
+oraculo/BANCO.md    como o banco da empresa se organiza (voce edita)
 banco "oraculo"     o que ele aprendeu nas conversas (veja armazem.py)
 
 Tudo e lido a cada pergunta. Ele so aprende com o que a PESSOA escreve,
@@ -10,10 +11,11 @@ nunca com os dados do banco.
 
 import json
 
-from app import armazem, config, modelo
+from app import armazem, config, contas, modelo, permissoes
 
 ARQUIVO_ALMA = config.RAIZ / "oraculo" / "ALMA.md"
 ARQUIVO_MEMORIA = config.RAIZ / "oraculo" / "MEMORIA.md"
+ARQUIVO_BANCO = config.RAIZ / "oraculo" / "BANCO.md"
 MAXIMO_DE_ITENS = 30  # de cada tipo, para caber no contexto do modelo
 MAXIMO_POR_ITEM = 150  # caracteres
 # tipo da lembranca -> (aviso de que entrou, aviso de que saiu por falta de espaco)
@@ -34,7 +36,7 @@ FORMATO = {
 
 IDENTIDADE = (
     "Você é o Oráculo, assistente que conversa em português e consulta "
-    "o banco de dados da empresa, somente para leitura."
+    "o banco de dados da empresa."
 )
 
 
@@ -43,10 +45,14 @@ def ler(arquivo):
     return arquivo.read_text(encoding="utf-8-sig").strip() if arquivo.exists() else ""
 
 
-def anotacoes():
-    """As linhas "- " que a pessoa escreveu no MEMORIA.md."""
-    linhas = ler(ARQUIVO_MEMORIA).splitlines()
+def anotacoes(arquivo=None):
+    """As linhas "- " escritas a mao (no MEMORIA.md, se nao disser outro)."""
+    linhas = ler(arquivo or ARQUIVO_MEMORIA).splitlines()
     return [linha[2:].strip() for linha in linhas if linha.startswith("- ")]
+
+
+def dicas_do_banco():
+    return _em_lista(anotacoes(ARQUIVO_BANCO)) or "(nenhuma)"
 
 
 def _em_lista(textos):
@@ -67,6 +73,15 @@ def lembrancas_em_texto():
     return _fatos_em_texto(armazem.listar())
 
 
+def conta_em_texto():
+    """Quem esta falando, pela conta: o modelo nao precisa procurar isso no banco."""
+    conta = armazem.conta()
+    if not conta:
+        return "(esta pessoa não tem conta com e-mail)"
+    email, apelido = conta
+    return f"e-mail {email}" + (f", nome de exibição {apelido}" if apelido else "")
+
+
 def ja_conhece_a_pessoa():
     return bool(anotacoes() or armazem.listar())
 
@@ -74,7 +89,8 @@ def ja_conhece_a_pessoa():
 def contexto():
     """O que o modelo le antes de responder."""
     ativas = armazem.listar()
-    partes = [IDENTIDADE, ler(ARQUIVO_ALMA)]
+    partes = [IDENTIDADE, f"Conta de quem fala com você: {conta_em_texto()}.",
+              permissoes.descricao(), contas.PARA_O_MODELO, ler(ARQUIVO_ALMA)]
     jeitos = [item.texto for item in _de_tipo(ativas, "jeito")]
     if jeitos:
         partes.append(f"Como a pessoa pediu que você aja:\n{_em_lista(jeitos)}")
@@ -131,6 +147,8 @@ esquecer: números das lembranças abaixo que a pessoa pediu para apagar ou corr
 
 Perguntas, cumprimentos e pedidos de consulta não são fatos: devolva as três listas
 vazias. Não deduza nada. Nunca guarde senhas ou chaves.
+Os dados da conta (e-mail, nome de exibição, permissões) vêm da própria conta e só mudam
+pelo comando /usuario: nunca os guarde como fato, e pedido para mudá-los não é fato.
 
 Lembranças atuais:
 {numeradas or "(nenhuma)"}"""
@@ -146,6 +164,7 @@ def relatorio():
     """O que a pessoa ve com /memoria: anotacoes, o aprendido e o historico."""
     tudo = armazem.listar(historico=True)
     partes = (
+        ("Sua permissão", [permissoes.descricao()]),
         ("Suas anotações (oraculo/MEMORIA.md)", anotacoes()),
         ("O que aprendi", [
             f"{item.texto} ({_data(item.criada_em)})"

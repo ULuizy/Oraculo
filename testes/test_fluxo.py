@@ -7,6 +7,7 @@ Para rodar (na pasta do projeto):  .venv\\Scripts\\python -m unittest
 import contextlib
 import io
 import json
+import queue
 import re
 import tempfile
 import threading
@@ -17,13 +18,20 @@ from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
-from app import armazem, banco, chat, config, internet, memoria, modelo, monitor
+from prompt_toolkit.data_structures import Point
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
+from prompt_toolkit.output import DummyOutput
+
+from app import (area_de_transferencia, armazem, banco, chat, config, contas, internet,
+                 memoria, modelo, monitor, usuarios)
 from app.janela import Conversa, Janela
-from app.tela import Tela
+from app.tela import Tela, TelaMuda
 
 TABELAS = json.dumps({"tabelas": ["produtos"]})
 SEM_TABELAS = json.dumps({"tabelas": []})
-SQL = json.dumps({"sql": "SELECT count(*) FROM produtos"})
+SQL = json.dumps({"consultas": ["SELECT count(*) FROM produtos"]})
+DUAS = json.dumps({"consultas": ["SELECT 1", "SELECT 2"]})
 
 
 def modelo_de_mentira(*respostas):
@@ -36,6 +44,13 @@ class ArmazemDeMentira:
 
     def __init__(self):
         self.itens = []
+        self.cargos = []
+
+    def papeis(self):
+        return self.cargos
+
+    def conta(self):
+        return ("eu@exemplo.com", "Luiz")
 
     def listar(self, historico=False):
         return [i for i in self.itens if historico or not i.esquecida_em]
@@ -52,10 +67,11 @@ class ArmazemDeMentira:
 
 def usar_armazem_de_mentira(teste):
     falso = ArmazemDeMentira()
-    for nome in ("listar", "mudar"):
+    for nome in ("listar", "mudar", "papeis", "conta"):
         troca = mock.patch.object(armazem, nome, getattr(falso, nome))
         troca.start()
         teste.addCleanup(troca.stop)
+    return falso
 
 
 class TestaFluxo(unittest.TestCase):
@@ -74,7 +90,39 @@ class TestaFluxo(unittest.TestCase):
 
     def test_pergunta_sobre_o_banco(self):
         with modelo_de_mentira(TABELAS, SQL, "São 5."):
-            self.assertEqual(chat.responder("?"), "São 5.")
+            resposta = chat.responder("?")
+        self.assertTrue(resposta.startswith("São 5."))
+        self.assertIn("SELECT count(*) FROM produtos", resposta)  # fica no historico
+
+    def test_varias_consultas_rodam_uma_de_cada_vez(self):
+        with modelo_de_mentira(TABELAS, DUAS, "Pronto.") as perguntar:
+            chat.responder("duas coisas")
+        self.assertEqual([c.args[0] for c in self.consultar.call_args_list],
+                         ["SELECT 1", "SELECT 2"])
+        self.assertEqual(perguntar.call_args.args[1].count("Resultado:"), 2)
+
+    def test_avisa_quando_so_parte_das_consultas_funciona(self):
+        certo, erro = (["n"], [(1,)], False), banco.ERRO_DE_CONSULTA("x")
+        self.consultar.side_effect = [certo, erro, certo, erro]
+        with modelo_de_mentira(TABELAS, DUAS, DUAS, "Metade."):
+            resposta = chat.responder("?")
+        self.assertIn("consulta 2: falhou", resposta)
+        self.assertIn("-- falhou: x", resposta)  # o motivo fica no historico
+
+    def test_guarda_a_falha_para_a_proxima_pergunta(self):
+        self.consultar.side_effect = banco.ERRO_DE_CONSULTA("coluna x nao existe")
+        self._trocar(modelo, "esta_carregado", return_value=True)
+        historico = []
+        with modelo_de_mentira(TABELAS, SQL, SQL), contextlib.redirect_stdout(io.StringIO()):
+            chat.atender("quantos?", historico)
+        self.assertEqual(historico[0]["content"], "quantos?")
+        self.assertIn("coluna x nao existe", historico[1]["content"])
+
+    def test_nao_manda_para_o_modelo_mais_linhas_do_que_cabe(self):
+        linhas = [("x" * chat.MAXIMO_POR_VALOR,)] * 50
+        texto, aviso = chat.resultado_em_texto(chat.Consulta("SELECT", ["n"], linhas), 1000)
+        self.assertLess(len(texto), 1200)
+        self.assertIn("primeiros 4", aviso)
 
     def test_conversa_sem_consultar_o_banco(self):
         with modelo_de_mentira(SEM_TABELAS, "Olá!"):
@@ -89,7 +137,7 @@ class TestaFluxo(unittest.TestCase):
     def test_corrige_sql_com_erro(self):
         self.consultar.side_effect = [banco.ERRO_DE_CONSULTA("x"), (["n"], [(5,)], False)]
         with modelo_de_mentira(TABELAS, SQL, SQL, "São 5."):
-            self.assertEqual(chat.responder("?"), "São 5.")
+            self.assertTrue(chat.responder("?").startswith("São 5."))
 
     def test_desiste_quando_a_consulta_nao_funciona(self):
         self.consultar.side_effect = banco.ERRO_DE_CONSULTA("x")
@@ -150,7 +198,7 @@ class TestaFluxo(unittest.TestCase):
                 return resposta
             if "tabelas" in formato["properties"]:
                 return tabelas
-            if "sql" in formato["properties"]:
+            if "consultas" in formato["properties"]:
                 return SQL
             return json.dumps({"lembrar": list(guardar), "jeito": [], "esquecer": []})
 
@@ -197,16 +245,121 @@ class TestaFluxo(unittest.TestCase):
         tela.passo.assert_called_once_with("Carregando o modelo na memória", "carregar()")
         carregar.assert_called_once()
 
-    def test_lembra_so_das_ultimas_mensagens(self):
+    def test_guarda_a_conversa_inteira(self):
         historico = []
         self._trocar(modelo, "esta_carregado", return_value=True)
         self._trocar(memoria, "aprender", return_value=[])
         resposta = mock.patch.object(chat, "responder", return_value="resposta")
         with resposta, contextlib.redirect_stdout(io.StringIO()):
-            for numero in range(5):
+            for numero in range(20):
                 chat.atender(f"pergunta {numero}", historico)
-        self.assertEqual(len(historico), chat.MENSAGENS_LEMBRADAS)
-        self.assertEqual(historico[-2]["content"], "pergunta 4")
+        self.assertEqual(len(historico), 40)
+        self.assertEqual(historico[0]["content"], "pergunta 0")
+
+    def test_avisa_quando_o_comeco_da_conversa_nao_cabe(self):
+        antiga = {"role": "user", "content": "x" * modelo.CONTEXTO * 3}
+
+        def conversar(pergunta, escrever, historico=()):
+            modelo._montar_mensagens("i", pergunta, list(historico))
+            return "Oi."
+
+        self._trocar(chat, "buscar_dados", return_value=[])
+        self._trocar(chat, "conversar", new=conversar)
+        tela = mock.Mock()
+        chat.responder("oi", tela, (antiga, antiga))
+        tela.escrever.assert_called_once_with(f"\n{chat.CONVERSA_GRANDE}")
+
+
+class TestaContas(unittest.TestCase):
+    """As regras do /usuario. O banco de verdade e testado em test_seguranca."""
+
+    def setUp(self):
+        self.armazem = usar_armazem_de_mentira(self)
+        self._trocar(armazem, "dono", return_value="eu@exemplo.com")
+        self._trocar(armazem, "esquecer_contas_do_windows")
+        self.nome = self._trocar(usuarios, "mudar_apelido", side_effect=lambda conta, novo: novo)
+        self.email = self._trocar(usuarios, "mudar_email", side_effect=lambda conta, novo: novo)
+        self.senha = self._trocar(usuarios, "redefinir_senha", return_value="hash")
+
+    def _trocar(self, alvo, nome, **opcoes):
+        troca = mock.patch.object(alvo, nome, **opcoes)
+        self.addCleanup(troca.stop)
+        return troca.start()
+
+    def nada_mudou(self):
+        for funcao in (self.nome, self.email, self.senha):
+            funcao.assert_not_called()
+
+    def test_so_reconhece_o_comando_inteiro(self):
+        self.assertTrue(contas.eh_comando("/usuario eu nome Ana"))
+        self.assertTrue(contas.eh_comando("/usuario"))
+        for texto in ("/usuarios eu nome Ana", "usuario eu", "me chame de /usuario", ""):
+            self.assertFalse(contas.eh_comando(texto), texto)
+
+    def test_cada_pessoa_muda_a_propria_conta(self):
+        self.assertIn("Aninha", contas.tratar("/usuario eu nome Aninha").mostrar)
+        self.nome.assert_called_with("eu@exemplo.com", "Aninha")
+        for conta in ("eu", "EU@exemplo.com"):
+            contas.tratar(f"/usuario {conta} email novo@exemplo.com")
+            self.email.assert_called_with("eu@exemplo.com", "novo@exemplo.com")
+
+    def test_quem_nao_e_administrador_nao_mexe_na_conta_de_outro(self):
+        for campo in ("nome Bia", "email bia2@exemplo.com", "senha"):
+            with self.subTest(campo=campo):
+                resposta = contas.tratar(f"/usuario bia@exemplo.com {campo}")
+                self.assertEqual(resposta.mostrar, contas.SO_O_ADMINISTRADOR)
+        self.nada_mudou()
+
+    def test_administrador_muda_a_conta_de_qualquer_um(self):
+        self.armazem.cargos = ["administrador"]
+        contas.tratar("/usuario Bia@exemplo.com nome Bia Souza")
+        self.nome.assert_called_with("bia@exemplo.com", "Bia Souza")
+        contas.tratar("/usuario bia@exemplo.com email bia2@exemplo.com")
+        self.email.assert_called_with("bia@exemplo.com", "bia2@exemplo.com")
+
+    def test_senha_de_outro_aparece_uma_vez_e_nao_vai_para_o_historico(self):
+        self.armazem.cargos = ["administrador"]
+        resposta = contas.tratar("/usuario bia@exemplo.com senha")
+        (conta, nova), _ = self.senha.call_args
+        self.assertEqual(conta, "bia@exemplo.com")
+        self.assertIn(nova, resposta.mostrar)
+        self.assertNotIn(nova, resposta.guardar)
+
+    def test_ninguem_redefine_a_propria_senha_pelo_comando(self):
+        self.armazem.cargos = ["administrador"]
+        for conta in ("eu", "eu@exemplo.com"):
+            self.assertEqual(contas.tratar(f"/usuario {conta} senha").mostrar, contas.SENHA_PROPRIA)
+        self.senha.assert_not_called()
+
+    def test_pela_web_o_administrador_tambem_pode(self):
+        self.armazem.cargos = ["administrador"]
+        with armazem.como("eu@exemplo.com"):
+            contas.tratar("/usuario bia@exemplo.com nome Bia")
+        self.nome.assert_called_once()
+
+    def test_pedido_incompleto_mostra_a_ajuda(self):
+        for texto in ("/usuario", "/usuario eu", "/usuario eu nome", "/usuario eu email",
+                      "/usuario eu apagar"):
+            with self.subTest(texto=texto):
+                self.assertEqual(contas.tratar(texto).mostrar, contas.AJUDA)
+        self.nada_mudou()
+
+    def test_recusa_do_banco_vira_mensagem(self):
+        self.nome.side_effect = usuarios.ContaRecusada("O nome deve ter de 1 a 40 caracteres.")
+        self.assertIn("1 a 40", contas.tratar("/usuario eu nome x").mostrar)
+        self.email.side_effect = banco.ErroBanco("Ligue o PostgreSQL.")
+        self.assertIn("Ligue", contas.tratar("/usuario eu email a@b.com").mostrar)
+
+    def test_no_terminal_nao_chama_o_modelo_e_guarda_so_o_que_vale(self):
+        self.armazem.cargos = ["administrador"]
+        self._trocar(chat, "garantir_modelo", side_effect=AssertionError("nao era para usar"))
+        historico = []
+        with contextlib.redirect_stdout(io.StringIO()) as tela:
+            chat.atender("/usuario bia@exemplo.com senha", historico)
+        (_, nova), _ = self.senha.call_args
+        self.assertIn(nova, tela.getvalue())
+        self.assertNotIn(nova, str(historico))
+        self.assertEqual(len(historico), 2)
 
 
 class TestaInternet(unittest.TestCase):
@@ -340,6 +493,20 @@ class TestaMemoria(unittest.TestCase):
         memoria.guardar(jeito=["Responder em tópicos"])
         self.assertEqual(memoria.ler(memoria.ARQUIVO_ALMA), alma)
         self.assertIn("aja:\n- Responder em tópicos", memoria.contexto())
+
+    def test_o_modelo_sabe_mandar_a_pessoa_para_o_comando_e_nao_guarda_a_conta(self):
+        self.assertIn("/usuario", memoria.contexto())
+        self.assertIn("suporte", memoria.contexto())  # a regra de nao mandar a pessoa ao suporte
+        with modelo_de_mentira(json.dumps({"lembrar": [], "jeito": [], "esquecer": []})) as perguntar:
+            memoria.aprender("mude meu email para novo@exemplo.com")
+        self.assertIn("nunca os guarde como fato", perguntar.call_args.args[0])
+
+    def test_o_modelo_sabe_quem_fala_para_nao_procurar_a_pessoa_no_banco(self):
+        esperado = "e-mail eu@exemplo.com, nome de exibição Luiz"
+        self.assertIn(esperado, memoria.contexto())
+        with modelo_de_mentira(json.dumps({"tabelas": []})) as perguntar:
+            chat.escolher_tabelas("qual é o meu e-mail?")
+        self.assertIn(esperado, perguntar.call_args.args[0])
         self.assertNotIn("tópicos", memoria.lembrancas_em_texto())
 
     def test_junta_anotacoes_a_mao_sem_mexer_no_arquivo(self):
@@ -435,6 +602,51 @@ class TestaJanela(unittest.TestCase):
         conteudo = conversa.create_content(width=12, height=10)
         linhas = ["".join(c for _, c in conteudo.get_line(i)) for i in range(conteudo.line_count)]
         self.assertEqual(linhas, ["uma resposta", "bem comprida"])
+
+    def arrastar(self, conversa, de, ate):
+        for tipo, (coluna, linha) in ((MouseEventType.MOUSE_DOWN, de),
+                                      (MouseEventType.MOUSE_MOVE, ate)):
+            conversa.mouse_handler(MouseEvent(
+                Point(x=coluna, y=linha), tipo, MouseButton.LEFT, frozenset()))
+
+    def test_copia_o_trecho_marcado_sem_as_quebras_da_janela(self):
+        conversa = Conversa()
+        conversa.write("uma resposta bem comprida\n\033[97moutra linha\033[0m")
+        conversa.create_content(width=12, height=10)
+        self.arrastar(conversa, (4, 0), (2, 1))  # duas linhas na tela, uma no texto
+        self.assertEqual(conversa.selecionado(), "resposta bem")
+        self.arrastar(conversa, (4, 2), (4, 1))  # de baixo para cima
+        self.assertEqual(conversa.selecionado(), "comprida\noutra")
+        conteudo = conversa.create_content(width=12, height=10)
+        self.assertIn("reverse", conteudo.get_line(2)[0][0])
+        self.arrastar(conversa, (0, 0), (0, 0))  # so um clique
+        self.assertEqual(conversa.selecionado(), "")
+
+    def teclar(self, teclas, copiado=""):
+        """Digita na janela de verdade; devolve (o que saiu, o que foi copiado)."""
+        area = {"texto": copiado}
+        enviadas = []
+        with mock.patch.object(area_de_transferencia, "ler", lambda: area["texto"]), \
+                mock.patch.object(area_de_transferencia, "copiar",
+                                  lambda texto: area.update(texto=texto)), \
+                create_pipe_input() as entrada, contextlib.redirect_stdout(io.StringIO()):
+            janela = Janela("m", monitor.Monitor(), None, None)
+            janela.executar = lambda funcao, pergunta: enviadas.append(pergunta)
+            app = janela.montar(entrada, DummyOutput())
+            entrada.send_text(teclas + "\r\x04")  # Enter envia; Ctrl+D sai
+            app.run()
+        return enviadas, area["texto"]
+
+    def test_control_v_cola_na_caixa(self):
+        enviadas, _ = self.teclar("ver: \x16", copiado="linha 1\r\nlinha 2")
+        self.assertEqual(enviadas, ["ver: linha 1\nlinha 2"])
+
+    def test_control_c_copia_o_marcado_e_nao_fecha_o_chat(self):
+        shift_esquerda = "\x1b[1;2D"
+        enviadas, copiado = self.teclar("oi mundo" + shift_esquerda * 5 + "\x03")
+        self.assertEqual(copiado, "mundo")
+        self.assertEqual(enviadas, ["oi mundo"])
+        self.assertEqual(self.teclar("a\x03b")[0], ["ab"])  # sem nada marcado
 
     def test_interrompe_so_a_tarefa_pedida(self):
         conversa = Conversa()

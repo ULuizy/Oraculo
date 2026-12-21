@@ -55,7 +55,7 @@ def main():
         # Os "%s" sao preenchidos pela biblioteca, sem montar texto a mao.
         cursor.executemany("INSERT INTO produtos VALUES (%s, %s, %s, %s)", PRODUTOS)
         cursor.executemany("INSERT INTO vendas VALUES (%s, %s, %s, %s)", VENDAS)
-    preparo.criar_usuario_de_leitura()
+    preparo.criar_usuarios_do_chat()
     preparo.liberar_leitura(NOME)
     print(f'Banco de exemplo "{NOME}" criado.')
 

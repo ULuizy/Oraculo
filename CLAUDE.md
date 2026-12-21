@@ -27,8 +27,9 @@ Fase atual: protótipo no PC, no terminal. Depois: servidor na nuvem e chat pela
 ## Estrutura
 ```
 app/       chat.py (fluxo), modelo.py (LLM), banco.py, internet.py, memoria.py, armazem.py, janela.py, tela.py,
-           web.py (servidor HTTP), usuarios.py (login), ...
-oraculo/   ALMA.md (personalidade), MEMORIA.md (anotações à mão; pessoal, fora do repositório)
+           web.py (servidor HTTP), usuarios.py (login), contas.py (/usuario), permissoes.py, ...
+oraculo/   ALMA.md (personalidade), BANCO.md (o que são as tabelas que o modelo confunde),
+           MEMORIA.md (anotações à mão; pessoal, fora do repositório)
 scripts/   instalar.py, preparar_banco.py (cluster, dump, permissões),
            preparar_memoria.py (banco "oraculo"), criar_banco.py ("loja"), usuarios.py
 testes/    test_fluxo.py, test_web.py, test_seguranca.py, avaliar_modelo.py
@@ -51,13 +52,24 @@ E:\Frontend Oraculo\  tela web (index.html, estilo.css, chat.js); fora deste rep
 - `.venv\Scripts\python -m scripts.preparar_memoria` (idempotente; nada é apagado)
 
 ## Como o chat funciona
-1. O modelo vê os nomes das tabelas e escolhe até 5, ou nenhuma (conversa comum).
-2. Recebe a descrição delas e das vizinhas por chave estrangeira e escreve o SQL.
-3. O programa executa; com erro, tenta mais uma vez.
-4. O modelo redige a resposta (streaming). Contexto: 8.192 tokens.
+1. O modelo vê os nomes das tabelas e o `oraculo/BANCO.md` e escolhe até 5, ou nenhuma
+   (conversa comum).
+2. Recebe colunas, chaves estrangeiras e índices delas, das referenciadas e das que ligam
+   duas delas, e escreve até 5 consultas (uma por informação pedida).
+3. O programa executa uma a uma (um comando por vez é trava de segurança); com erro, pede
+   tudo de novo uma vez. Se só parte funcionar, responde com ela e avisa.
+4. O modelo redige a resposta (streaming). Contexto: 8.192 tokens, 1.500 reservados para a
+   resposta; linhas que não cabem ficam de fora, com aviso.
+
+O histórico guarda a conversa inteira enquanto o chat está aberto (pedido do usuário; na web,
+enquanto a sessão durar), com o SQL usado e também as falhas, para "por que não?" e "e só os
+deste mês?" fazerem sentido. O modelo só lê o que cabe: o mais antigo fica de fora, com aviso
+(`modelo.historico_cortado`). Conversa longa deixa cada chamada mais lenta.
 
 Visual próprio (nome ORÁCULO, violeta e turquesa). `janela.py` (prompt_toolkit): tela
-separada, conversa rolável (roda, PageUp/PageDown, F2 para copiar) e caixa fixa no rodapé;
+separada, conversa rolável (roda, PageUp/PageDown) e caixa fixa no rodapé. Arrastar o mouse
+marca texto (na conversa ou na caixa; Shift+setas na caixa), `Ctrl+C` copia e `Ctrl+V` cola
+(`area_de_transferencia.py`); sem nada marcado, `Ctrl+C` só interrompe, **nunca fecha o chat**;
 o que é impresso com `print` cai na conversa; `monitor.py` acompanha o modelo. `servicos.py`
 liga o banco e o Ollama. O usuário usa o **console clássico com Consolas**: só use símbolos
 que ela tem (não tem `◆ ◇ ◐ ✕ ❯ ⎿` nem emojis). `tela.py` tem o cartão e as etapas, que
@@ -74,10 +86,12 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
 ## Chat pela web
 - `app/web.py` (biblioteca padrão) escuta só em `127.0.0.1:8050`, entrega a tela e responde em
   linhas JSON (etapa, sql, aviso, texto, fim, memoria, erro). Reaproveita `chat.responder`.
-- Login por usuário e senha; o banco guarda só o hash (scrypt com sal; SHA-256 nas contas
-  antigas). Conta nova: convite (`usuarios.bat convite`, 1 pessoa, 7 dias) ou
-  `usuarios.bat criar`. **Nunca abrir cadastro sem convite**: o link é público. A pessoa troca a
-  própria senha na tela; `oraculo_app` não remove usuário nem cria convite. 5 senhas erradas
+- Login por **e-mail** e senha (pedido do usuário, 21/12/2026); o banco guarda só o hash (scrypt
+  com sal; SHA-256 nas contas antigas). Contas antigas com nome simples (`camila`) continuam
+  entrando até ganharem e-mail (`usuarios.bat unir camila EMAIL`). Conta nova: convite
+  (`usuarios.bat convite`, 1 pessoa, 7 dias) ou `usuarios.bat criar EMAIL`. **Nunca abrir
+  cadastro sem convite**: o link é público. Dados de conta: ver "Segurança" (comando `/usuario`
+  e o botão Senha). `oraculo_app` não remove usuário nem cria convite. 5 senhas erradas
   bloqueiam o nome por 5 min (qualquer um pode provocar isso). Sessões ficam na memória do
   servidor (12 h). Memória por usuário (`armazem.como`).
 - Na tela, todo texto entra por `textContent` e a CSP só permite arquivos próprios: não usar
@@ -112,12 +126,21 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
   Oráculo se apresenta ao abrir (`chat.cumprimentar`).
 - Do Muse ainda não há: agir em outros apps, internet, tarefas agendadas nem avisos por conta
   própria.
+- Quem está falando vem do banco `oraculo` (`armazem.conta`: e-mail e nome de exibição), e entra
+  no contexto e na escolha de tabelas: "meu e-mail" não é procurado nos clientes da empresa.
+  Com o modelo real (21/12/2026) ele acertou "quem sou eu" e "qual meu e-mail", mas ao pedir
+  para mudar o e-mail ele mandou procurar o suporte e **guardou o e-mail novo como fato** (o
+  fato falso foi esquecido). Corrigido: `contas.PARA_O_MODELO` ensina o comando `/usuario` e o
+  prompt de `memoria.aprender` proíbe guardar dados da conta. **A correção ainda não foi testada
+  com o modelo real.**
 - `memoria.contexto()` entra nas respostas; só a memória entra na escolha de tabelas e no SQL.
 - Depois de cada resposta, `memoria.aprender` olha **só a mensagem da pessoa** (nunca linhas do
   banco) e pode guardar ou esquecer fatos e jeitos. 30 ativos de cada tipo vão para o modelo.
 - O aprendido fica no banco `oraculo`, tabela `lembrancas` (`app/armazem.py`): dono, tipo, texto,
   criada_em, esquecida_em. **Nada é apagado nem reescrito**; o usuário `oraculo_app` nem tem
-  permissão para isso. O dono é o usuário do Windows (`armazem.dono`, onde o login vai entrar).
+  permissão para isso. O dono é o e-mail da conta: na web, o de quem entrou; no terminal, a conta
+  ligada ao usuário do Windows (`usuarios.bat vincular EMAIL`; sem ligação, o próprio usuário
+  do Windows). Só o `usuarios.bat unir` move memória de um dono para outro (migração manual).
 - O programa **não escreve** em `ALMA.md` nem em `MEMORIA.md`. As linhas `- ` do `MEMORIA.md`
   são lidas como anotações; exemplos ficam em `<!-- -->`, sem `- `.
 - Regras fixas (não inventar, somente leitura) ficam no código, não na alma.
@@ -125,16 +148,40 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
   usuários, deve virar regras da empresa.
 
 ## Segurança (não afrouxar sem o usuário pedir)
+- **Mudar dados e apagar (pedido do usuário, 21/12/2026) valem só para o banco do próprio
+  Oráculo** (`usuarios`, `lembrancas`, `papeis`), **nunca para os dados da empresa**: o chat só
+  lê a empresa, e o usuário `chat_admin` (que existiu por engano) foi removido.
+- **Apagar: nunca, para ninguém**, nem o administrador. `oraculo_app` não tem DELETE nem
+  TRUNCATE; remover um usuário é só marcar `desativado_em` (`usuarios.bat remover`). Não afrouxar.
+- **Mudar dados de conta** (`app/contas.py`, comando `/usuario`, no terminal e na web; não passa
+  pelo modelo, para a senha nova não ir para ele nem para o histórico): cada pessoa muda a própria
+  conta (nome de exibição, e-mail); o **administrador** muda a de qualquer um, e só ele redefine
+  a senha de outro (gerada e mostrada uma vez). A própria senha só pelo botão Senha, que pede a
+  atual. Trocar e-mail leva memória e papéis junto pela função `trocar_email` do banco `oraculo`
+  (`SECURITY DEFINER`; só `oraculo_app` executa). **Papéis** (quem é administrador) só se
+  concedem no PC: `usuarios.bat permitir`; nem o administrador promove alguém pelo chat.
+- **Administrador**: uma conta só, a do e-mail do usuário (as antigas `luiz` e `luizh` foram
+  unidas), usada na web e no terminal. Papéis na tabela `papeis`; o app só lê. Ferramentas e
+  papéis em `app/permissoes.py` (o administrador recebe também as futuras).
 - O chat entra como `chat_leitura`: SELECT por coluna, somente leitura, limite de 15 s.
-- Bloqueios definidos em `scripts/preparar_banco.py`. Depois de mudar, rodar o script e os testes.
+- Tabelas (pedido do usuário em 21/12/2026): **todas liberadas, em qualquer banco**, menos as de
+  `tabelas_bloqueadas.txt`. O arquivo tem, comentadas, as que eram bloqueadas antes. Colunas
+  sensíveis continuam bloqueadas em `scripts/preparar_banco.py`. Depois de mudar, ou de criar
+  tabelas, rodar o script e os testes. Texto livre de tabelas de log e configuração pode conter
+  segredo e agora é legível por quem usa o chat.
 - `chat_leitura` não lê a memória, e `oraculo_app` não lê os dados da empresa.
+- A permissão é por coluna, então `SELECT *` era recusado. Só quando o banco recusa,
+  `banco.consultar` troca `apelido.*` pelas colunas liberadas (mantém índices e `GROUP BY` pela
+  chave); para `*` sem nome, usa uma CTE `NOT MATERIALIZED` por tabela. `*` omite as bloqueadas.
+- Toda consulta é envolvida em `SELECT * FROM (...) LIMIT 51`: o banco para cedo e só essas
+  linhas são transmitidas.
 - Senhas só no `.env`. `.env` e `dados/` nunca vão para repositório.
 - **Não exibir linhas do banco real nem do dump** ao investigar; só estrutura.
 - A web já tem login, mas **não separa os dados**: quem entra vê tudo o que o chat lê. Pendente:
   separar por cliente/usuário antes de dar acesso a quem não pode ver tudo.
 
 ## Situação atual (21/12/2026)
-- Dump restaurado (PostgreSQL 15, sem erros): 190 tabelas liberadas, 50 bloqueadas.
+- Dump restaurado (PostgreSQL 15, sem erros): na época, 190 tabelas liberadas, 50 bloqueadas.
 - Testes de código e de travas passam.
 - O usuário rodou o chat com o modelo real e achou lento. **Qualidade da escolha de tabelas
   e do SQL no banco real ainda não avaliada.**
@@ -148,10 +195,34 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
 
 Em 21/12/2026 o usuário trocou o modelo para o `gemma4:12b`, **ainda não testado**.
 
+Em 21/12/2026: uma pergunta com vários pedidos falhava (o modelo juntava as consultas com
+`;`) e a conversa se perdia depois da falha. Corrigido e testado só com modelo de mentira;
+**falta testar com o `gemma4:12b`**. As linhas do `BANCO.md` sobre produtos (`kanban_*` para
+leads, `produtos_produto` para planos) vêm da estrutura: **confirmar com o usuário**.
+
+Copiar e colar (21/12/2026): testado num console escondido com teclas e cliques simulados e
+área de transferência de mentira; a área real foi testada à parte. **Falta o usuário confirmar
+com o teclado e o mouse de verdade.**
+
+Medição do SQL no banco real (21/12/2026, `gemma4:12b`, a pergunta composta dos leads e três
+partes dela, contra consultas escritas à mão): depois das regras no prompt e no `BANCO.md`,
+4 de 4 certas, 17 a 28 s só para escolher tabelas e escrever o SQL. Pequenas mudanças no
+prompt trocavam `MAX` por `SUM` e `SUM` por `COUNT`: definir o termo no `BANCO.md` resolve.
+`think: true` acertou igual e levou 95 a 151 s: descartado. Regra do usuário: **lead apagado
+não conta**. Assumido, a confirmar: valor do produto do lead é o de `kanban_produtoleadetapa`
+e "quantidade de produtos" soma unidades.
+
+Administrador, e-mail e regras de conta (21/12/2026): 103 testes passam e as permissões foram
+conferidas no PostgreSQL real (`oraculo_app` sem DELETE; `chat_leitura` sem escrita na empresa e
+sem acesso à função de trocar e-mail). **Não testado:** o comando `/usuario` no terminal e na
+tela com teclado e navegador de verdade (só testes automáticos e servidor); a tela web com o
+campo de e-mail. A conta do usuário foi criada com `@gmail.com` (ele digitou
+"gmai.com", um erro de digitação evidente).
+
 ## Próximos passos
 1. Testar o chat com o modelo real; anotar perguntas que o usuário quer que funcionem.
 2. Rodar `testes.avaliar_modelo` com o `gemma4:12b` e o `qwen3:8b`.
-3. Descrever no prompt as tabelas que o modelo confundir.
+3. Descrever no `oraculo/BANCO.md` as tabelas que o modelo confundir.
 4. Testar o chat web pelo túnel; separar os dados por cliente. 5. Nuvem.
 
 ## Sobre este PC

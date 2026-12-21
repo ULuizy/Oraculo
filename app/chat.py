@@ -10,18 +10,21 @@ Para rodar:  iniciar.bat
 import json
 import re
 from datetime import date, datetime
+from typing import NamedTuple
 
-from app import banco, internet, memoria, modelo, servicos
+from app import banco, contas, internet, memoria, modelo, permissoes, servicos
 from app.janela import Janela
 from app.monitor import Monitor
 from app.tela import Tela, TelaMuda, mostrar_abertura
 
 TENTATIVAS = 2
 MAXIMO_DE_TABELAS = 5
-MENSAGENS_LEMBRADAS = 6  # 3 perguntas e 3 respostas
+MAXIMO_DE_CONSULTAS = 5  # por pergunta
 MAXIMO_POR_VALOR = 200  # caracteres de cada campo enviado ao modelo
+MAXIMO_DO_RESULTADO = 12_000  # caracteres de todas as linhas enviadas ao modelo
 # so o bate-papo fica solto; tabelas, SQL, numeros e memoria continuam em 0
 TEMPERATURA_DA_CONVERSA = 0.7
+CONVERSA_GRANDE = "(Atenção: a conversa ficou longa e o começo dela já não cabe no modelo.)"
 CONSULTA_FALHOU = "Não consegui montar a consulta. Tente perguntar de outro jeito."
 DIAS_DA_SEMANA = ("segunda-feira", "terça-feira", "quarta-feira", "quinta-feira",
                   "sexta-feira", "sábado", "domingo")
@@ -45,8 +48,10 @@ FORMATO_PESQUISA = {
 }
 FORMATO_SQL = {
     "type": "object",
-    "properties": {"sql": {"type": "string"}},
-    "required": ["sql"],
+    "properties": {"consultas": {
+        "type": "array", "items": {"type": "string"}, "maxItems": MAXIMO_DE_CONSULTAS,
+    }},
+    "required": ["consultas"],
 }
 
 CONVERSA = """Responda em português.
@@ -64,6 +69,14 @@ COMANDOS = {
 
 class ConsultaFalhou(Exception):
     """O modelo nao conseguiu escrever uma consulta que funcione."""
+
+
+class Consulta(NamedTuple):
+    sql: str
+    colunas: tuple = ()
+    linhas: tuple = ()
+    cortado: bool = False  # havia mais linhas do que o limite
+    erro: str = ""
 
 
 MUDA = TelaMuda()
@@ -91,12 +104,23 @@ def escolher_tabelas(pergunta, historico=()):
     existentes = [banco.CATALOGO, *banco.listar_tabelas()]
     instrucoes = f"""Você decide se uma pergunta precisa de dados do banco da empresa.
 Se precisar, escolha até {MAXIMO_DE_TABELAS} tabelas da lista, só as necessárias.
-Se for conversa ou conhecimento geral, devolva a lista vazia.
+Se for conversa, conhecimento geral ou pedido para pesquisar na internet, devolva a
+lista vazia.
 Perguntas sobre o próprio banco (quantas ou quais tabelas e colunas existem)
 precisam do banco: escolha {banco.CATALOGO}.
+Perguntas sobre a própria conversa (por que falhou, explique a resposta) não
+precisam do banco: devolva a lista vazia.
+Perguntas sobre a conta de quem fala ("meu e-mail", "meu nome", "minha permissão") já têm
+resposta abaixo: devolva a lista vazia. Não procure a pessoa no banco da empresa.
+
+A conta de quem fala com você:
+{memoria.conta_em_texto()}
 
 O que a pessoa já explicou:
 {memoria.lembrancas_em_texto()}
+
+Como o banco se organiza:
+{memoria.dicas_do_banco()}
 
 Tabelas: {", ".join(existentes)}"""
     resposta = modelo.perguntar(
@@ -107,32 +131,64 @@ Tabelas: {", ".join(existentes)}"""
 
 
 def gerar_sql(pergunta, descricao, historico=(), erro_anterior=""):
-    """Pede o SQL ao modelo. Texto vazio = as tabelas nao respondem a pergunta."""
+    """Pede as consultas ao modelo. Lista vazia = as tabelas nao respondem a pergunta."""
     instrucoes = f"""Você escreve consultas PostgreSQL.
 Hoje é {date.today().isoformat()}.
 
 O que a pessoa já explicou (siga quando tiver a ver com a pergunta):
 {memoria.lembrancas_em_texto()}
 
+Como o banco se organiza:
+{memoria.dicas_do_banco()}
+
 Tabelas (a seta mostra para qual tabela a coluna aponta):
 {descricao}
 
 Regras:
-- Escreva uma única consulta SELECT, só com as tabelas e colunas acima.
+- Em "consultas", escreva um SELECT para cada informação pedida, no máximo
+  {MAXIMO_DE_CONSULTAS}. Cada texto tem um comando só, sem ponto e vírgula.
+- Use só as tabelas e colunas acima, e junte tabelas somente pelas setas.
+- Ao somar ou contar com várias tabelas, agrupe em CTE ou subconsulta antes de
+  juntar, para não repetir linhas.
+- Aproveite os índices: filtre e junte pela coluna pura, sem função em volta. Para
+  períodos use >= e <, não EXTRACT nem date_trunc no WHERE.
+- Busque só as colunas necessárias. Para mostrar os atributos de um registro, use
+  SELECT tabela.* com LIMIT 1 (os nomes vêm no resultado).
+- "Maior", "menor", "com mais": agrupe pelo id da coisa perguntada (o lead, não a
+  linha de ligação nem o nome, que se repete), ordene com NULLS LAST e traga o id,
+  o nome e o valor comparado.
+- "O de maior valor" é MAX do valor; SUM só quando pedirem total ou quantidade.
+- Com GROUP BY, toda coluna fora de SUM, COUNT, MIN ou MAX vai no GROUP BY.
 - Para procurar texto, use ILIKE.
 - Em listas, use LIMIT {banco.MAXIMO_DE_LINHAS}.
-- Se a pergunta não puder ser respondida com essas tabelas, devolva sql vazio."""
+- Se nada puder ser respondido com essas tabelas, devolva a lista vazia."""
     if erro_anterior:
         instrucoes += f"\n\nSua tentativa anterior falhou, corrija:\n{erro_anterior}"
 
     resposta = modelo.perguntar(
         instrucoes, pergunta, formato=FORMATO_SQL, historico=historico
     )
-    return json.loads(resposta)["sql"].strip()
+    return [sql.strip() for sql in json.loads(resposta)["consultas"] if sql.strip()]
+
+
+def executar(sql, tela):
+    """Mostra e roda uma consulta. A falha volta no campo "erro"."""
+    tela.detalhe(quebrar_sql(sql), sql=True)
+    tela.passo("Consultando o banco", f'consultar("{resumir(sql)}")')
+    try:
+        colunas, linhas, cortado = banco.consultar(sql)
+    except banco.ERRO_DE_CONSULTA as falha:
+        tela.concluir(falhou=True)
+        tela.detalhe(f"a consulta falhou: {str(falha).partition(chr(10))[0]}", sempre=True)
+        return Consulta(sql, erro=str(falha))
+    tela.concluir(f"{len(linhas)} linha(s)")
+    tabela = [colunas, *linhas]
+    tela.detalhe("\n".join(resumir(" | ".join(map(str, l)), 70) for l in tabela))
+    return Consulta(sql, colunas, linhas, cortado)
 
 
 def buscar_dados(pergunta, tela=MUDA, historico=()):
-    """Devolve (sql, colunas, linhas, cortado). sql vazio = respondeu sem banco."""
+    """Devolve as consultas feitas. Lista vazia = respondeu sem banco."""
     tela.passo("Decidindo se preciso do banco", f'escolher_tabelas("{resumir(pergunta)}")')
     try:
         tabelas = escolher_tabelas(pergunta, historico)
@@ -141,52 +197,69 @@ def buscar_dados(pergunta, tela=MUDA, historico=()):
     tela.concluir(consumo_da_ia())
     if not tabelas:
         tela.detalhe("Respondendo sem consultar o banco", sempre=True)
-        return "", [], [], False
+        return []
     tela.detalhe(f"usa: {', '.join(tabelas)}")
 
     tela.passo("Lendo as tabelas", f"descrever_tabelas({', '.join(tabelas)})")
     descricao = banco.descrever_tabelas(tabelas)
     tela.detalhe(f"{len(descricao.splitlines())} tabela(s), contando as relacionadas")
 
-    erro = ""
+    consultas, erro = [], ""
     for tentativa in range(TENTATIVAS):
-        sql = ""
+        titulo = "Tentando outra consulta" if tentativa else "Escrevendo o SQL"
+        tela.passo(titulo, f'gerar_sql("{resumir(pergunta)}")')
         try:
-            titulo = "Tentando outra consulta" if tentativa else "Escrevendo o SQL"
-            tela.passo(titulo, f'gerar_sql("{resumir(pergunta)}")')
-            sql = gerar_sql(pergunta, descricao, historico, erro)
-            tela.concluir(consumo_da_ia())
-            if not sql:
-                tela.detalhe("Respondendo sem consultar o banco: essas tabelas "
-                             "não respondem a pergunta", sempre=True)
-                return "", [], [], False
-            tela.detalhe(quebrar_sql(sql), sql=True)
-
-            tela.passo("Consultando o banco", f'consultar("{resumir(sql)}")')
-            colunas, linhas, cortado = banco.consultar(sql)
-            tela.concluir(f"{len(linhas)} linha(s)")
-            tabela = [colunas, *linhas]
-            tela.detalhe("\n".join(resumir(" | ".join(map(str, l)), 70) for l in tabela))
-            return sql, colunas, linhas, cortado
-        except (banco.ERRO_DE_CONSULTA, ValueError, KeyError) as falha:
+            sqls = gerar_sql(pergunta, descricao, historico, erro)
+        except (ValueError, KeyError, TypeError, AttributeError) as falha:
             tela.concluir(falhou=True)
-            tela.detalhe(f"a consulta falhou: {str(falha).splitlines()[0]}")
-            erro = f"SQL: {sql}\nErro: {falha}"
-    raise ConsultaFalhou(erro)
+            erro = f"Resposta mal formada: {falha}"
+            continue
+        tela.concluir(consumo_da_ia())
+        if not sqls:
+            if erro:
+                break
+            tela.detalhe("Respondendo sem consultar o banco: essas tabelas "
+                         "não respondem a pergunta", sempre=True)
+            return []
+        consultas = [executar(sql, tela) for sql in sqls]
+        erro = "\n".join(f"SQL: {c.sql}\nErro: {c.erro}" for c in consultas if c.erro)
+        if not erro:
+            return consultas
+    if all(c.erro for c in consultas):  # tambem vale para nenhuma consulta
+        raise ConsultaFalhou(erro)
+    return consultas  # parte deu certo; redigir avisa o que faltou
 
 
-def redigir(pergunta, sql, colunas, linhas, escrever, historico=()):
-    """Transforma o resultado do banco em uma resposta em portugues."""
+def resultado_em_texto(consulta, limite):
+    """Devolve (o que o modelo le, aviso para a pessoa se algo ficou de fora)."""
+    if consulta.erro:
+        return (f"Consulta: {consulta.sql}\nFalhou: não há resultado.",
+                "falhou; a resposta está incompleta.")
+    valores, tamanho = [], 0
+    for linha in consulta.linhas:
+        valor = str([str(campo)[:MAXIMO_POR_VALOR] for campo in linha])
+        tamanho += len(valor)
+        if valores and tamanho > limite:
+            break
+        valores.append(valor)
+    aviso = ""
+    if consulta.cortado or len(valores) < len(consulta.linhas):
+        aviso = f"considerei só os primeiros {len(valores)} resultados."
+    texto = (f"Consulta: {consulta.sql}\nColunas: {consulta.colunas}\n"
+             f"Resultado: [{', '.join(valores)}]")
+    return texto, aviso
+
+
+def redigir(pergunta, resultados, escrever, historico=()):
+    """Transforma os resultados do banco em uma resposta em portugues."""
     instrucoes = f"""{memoria.contexto()}
 
 Responda em português, de forma clara e curta.
-Use somente o resultado do banco informado. Não invente nada.
-Se o resultado estiver vazio, diga que não há registros."""
-    valores = [[str(valor)[:MAXIMO_POR_VALOR] for valor in linha] for linha in linhas]
-    contexto = f"""Pergunta: {pergunta}
-Consulta usada: {sql}
-Colunas: {colunas}
-Resultado: {valores}"""
+Dados da empresa: use somente os resultados do banco informados. Não invente nada.
+Se um resultado estiver vazio, diga que não há registros. Se uma consulta falhou,
+diga o que ficou sem resposta.
+Se a mensagem também tiver outro assunto (cumprimento, quem é você), responda."""
+    contexto = "\n\n".join([f"Pergunta: {pergunta}", *resultados])
     return modelo.perguntar(
         instrucoes, contexto, ao_receber=escrever, historico=historico
     )
@@ -218,7 +291,7 @@ def decidir_pesquisa(pergunta, historico=()):
     anteriores = [m["content"] for m in historico if m["role"] == "user"]
     instrucoes = f"""Você decide se a mensagem precisa de uma busca na internet.
 {agora()}
-Precisa quando a pessoa pede para pesquisar, ou quando a resposta depende de algo atual
+Quando a pessoa pede para pesquisar, pesquise, seja qual for o assunto. Precisa quando a resposta depende de algo atual
 ou que muda: notícias, preços, cotações, clima, resultados, horário de um lugar, quem
 ocupa um cargo.
 Não precisa em conversa, opinião, ajuda para escrever, contas, conhecimento que não muda,
@@ -291,25 +364,53 @@ def pesquisar_se_precisar(pergunta, tela=MUDA, historico=()):
 
 
 def responder(pergunta, tela=MUDA, historico=()):
-    """Devolve a resposta em portugues, mostrando as etapas na "tela"."""
+    """Responde mostrando as etapas na "tela" e devolve o que fica no historico."""
+    modelo.historico_cortado = False
+    resposta = _encaminhar(pergunta, tela, historico)
+    if modelo.historico_cortado:
+        tela.escrever(f"\n{CONVERSA_GRANDE}")
+    return resposta
+
+
+def _encaminhar(pergunta, tela, historico):
+    """Banco, internet ou conversa: responde pelo caminho que a pergunta pede."""
     comando, _, resto = pergunta.partition(" ")
     if comando.lower() == COMANDO_DE_INTERNET:
         return responder_com_internet(resto.strip(), resto.strip(), tela, historico)
-    sql, colunas, linhas, cortado = buscar_dados(pergunta, tela, historico)
-    if not sql:
+    consultas = buscar_dados(pergunta, tela, historico)
+    if not consultas:
         resposta = pesquisar_se_precisar(pergunta, tela, historico)
         if resposta:
             return resposta
         tela.passo("Respondendo sem o banco", f'conversar("{resumir(pergunta)}")')
         return conversar(pergunta, tela.escrever, historico)
 
-    tela.passo("Escrevendo a resposta", f"redigir({len(linhas)} linha(s) do banco)")
-    resposta = redigir(pergunta, sql, colunas, linhas, tela.escrever, historico)
-    if cortado:  # o aviso vem do programa, para nao depender do modelo
-        aviso = f"\n(Atenção: considerei só os primeiros {len(linhas)} resultados.)"
-        tela.escrever(aviso)
-        resposta += aviso
-    return resposta
+    total = sum(len(c.linhas) for c in consultas)
+    tela.passo("Escrevendo a resposta", f"redigir({total} linha(s) do banco)")
+    limite = MAXIMO_DO_RESULTADO // len(consultas)
+    resultados, avisos = zip(*(resultado_em_texto(c, limite) for c in consultas))
+    resposta = redigir(pergunta, resultados, tela.escrever, historico)
+    for numero, aviso in enumerate(avisos, start=1):
+        if aviso:  # o aviso vem do programa, para nao depender do modelo
+            aviso = f"\n(Atenção, consulta {numero}: {aviso})"
+            tela.escrever(aviso)
+            resposta += aviso
+    return f"{resposta}\n\n{_sql_para_o_historico(consultas)}"
+
+
+def _sql_para_o_historico(consultas):
+    """O que foi rodado, para entender "e so os deste mes?" e "por que falhou?"."""
+    linhas = []
+    for consulta in consultas:
+        linhas.append(consulta.sql)
+        if consulta.erro:
+            linhas.append(f"-- falhou: {consulta.erro.partition(chr(10))[0]}")
+    return "(SQL desta resposta:\n" + "\n".join(linhas) + ")"
+
+
+def nota_da_falha(falha):
+    """O que fica no historico quando a consulta falha, para explicar o motivo."""
+    return f"{CONSULTA_FALHOU}\nMotivo:\n{falha}"
 
 
 def mostrar(comando):
@@ -321,11 +422,11 @@ def mostrar(comando):
 
 
 def guardar_no_historico(historico, pergunta, resposta):
+    """A conversa inteira fica guardada ate o chat ser fechado."""
     historico += [
         {"role": "user", "content": pergunta},
         {"role": "assistant", "content": resposta},
     ]
-    del historico[:-MENSAGENS_LEMBRADAS]
 
 
 def atender(pergunta, historico):
@@ -335,19 +436,31 @@ def atender(pergunta, historico):
         mostrar(comando)
         return
     tela = Tela()
+    if contas.eh_comando(pergunta):  # nao passa pelo modelo: a senha nova nao vai para ele
+        resposta = contas.tratar(pergunta)
+        tela.escrever(resposta.mostrar)
+        tela.encerrar()
+        guardar_no_historico(historico, pergunta, resposta.guardar)
+        return
     try:
         garantir_modelo(tela)  # ele sai da memoria depois de um tempo parado
         resposta = responder(pergunta, tela, tuple(historico))
         tela.encerrar()
     except (modelo.ErroModelo, banco.ErroBanco, internet.ErroInternet) as erro:
-        tela.encerrar(str(erro))
-    except ConsultaFalhou:
+        resposta = str(erro)
+        tela.encerrar(resposta)
+    except ConsultaFalhou as falha:
+        resposta = nota_da_falha(falha)
         tela.encerrar(f"IA: {CONSULTA_FALHOU}")
     except KeyboardInterrupt:  # Ctrl+C durante a resposta so interrompe ela
+        resposta = "(resposta interrompida pela pessoa)"
         tela.encerrar("(interrompido)")
     else:
         guardar_no_historico(historico, pergunta, resposta)
         atualizar_memoria(pergunta)
+        return
+    # o que deu errado tambem e conversa: "por que nao?" precisa fazer sentido
+    guardar_no_historico(historico, pergunta, resposta)
 
 
 def atualizar_memoria(pergunta):
@@ -407,13 +520,12 @@ def main():
     def preparar():
         mostrar_abertura(banco.NOME_BANCO)
         ligar_servicos()
+        mostrar(permissoes.descricao)
         cumprimentar(historico)
         situacao.iniciar()  # ja vai carregando o modelo enquanto a pessoa digita
 
-    def responder_na_janela(pergunta):
-        atender(pergunta, historico)
-
-    Janela(modelo.MODELO, situacao, preparar, responder_na_janela).abrir()
+    janela = Janela(modelo.MODELO, situacao, preparar, lambda pergunta: atender(pergunta, historico))
+    janela.abrir()
 
 
 if __name__ == "__main__":

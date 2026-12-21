@@ -15,6 +15,8 @@ pergunta → precisa do banco?
   ou digite `oraculo` no terminal, em qualquer pasta.
   O comando é o arquivo `%LOCALAPPDATA%\Microsoft\WindowsApps\oraculo.cmd`, criado pelo
   `instalar.bat`. Se a pasta do projeto mudar de lugar, rode o `instalar.bat` de novo.
+- **Copiar e colar:** marque o texto arrastando o mouse (na caixa, também com Shift+setas) e
+  aperte `Ctrl+C`; `Ctrl+V` cola na caixa. Sem nada marcado, `Ctrl+C` interrompe a resposta.
 - **Sair do chat:** digite `sair`.
 - **Desligar:** dois cliques em `parar.bat`.
 
@@ -29,13 +31,17 @@ dos seus dados. Para ver cada passo da IA, mude `MOSTRAR_PASSOS` para `True` em
 A tela fica em `E:\Frontend Oraculo` (fora deste projeto) e o servidor roda neste PC.
 
 1. Dê acesso a alguém de um destes jeitos:
-   - `usuarios.bat convite`: a pessoa clica em **Criar conta** na tela e escolhe nome e senha
+   - `usuarios.bat convite`: a pessoa clica em **Criar conta** na tela e escolhe e-mail e senha
      (10 caracteres ou mais). Cada convite serve para uma pessoa e vale 7 dias.
-   - `usuarios.bat criar ana`: você cria; a senha aparece **uma vez**.
+   - `usuarios.bat criar ana@empresa.com`: você cria; a senha aparece **uma vez**.
 
-   Cada um troca a própria senha no botão **Senha**. Esqueceu? Rode `usuarios.bat criar NOME`
-   para gerar outra. `usuarios.bat listar` mostra quem existe e `usuarios.bat remover ana` tira
-   o acesso na hora. Depois de 5 senhas erradas seguidas, o nome fica 5 minutos bloqueado.
+   O login é o **e-mail**. Cada um troca a própria senha no botão **Senha** (o nome de exibição, com
+   `/usuario eu nome ...`). Esqueceu a senha? Rode
+   `usuarios.bat criar EMAIL` para gerar outra. `usuarios.bat listar` mostra quem existe e
+   `usuarios.bat remover EMAIL` tira o acesso na hora. Depois de 5 senhas erradas seguidas, o
+   nome fica 5 minutos bloqueado.
+   Contas antigas com nome simples continuam entrando; para passá-las ao e-mail, com a
+   memória e os papéis: `usuarios.bat unir NOMEANTIGO EMAIL`.
 2. Rode `web.bat` e deixe a janela aberta. Teste em <http://localhost:8050>.
 3. Para abrir de fora, encaminhe a porta 8050 no túnel. No VS Code: aba **Portas** >
    **Encaminhar uma porta** > `8050`; depois clique com o botão direito > **Visibilidade da
@@ -99,11 +105,56 @@ Versões e licenças: [FERRAMENTAS.md](FERRAMENTAS.md).
 | `dados/` | dump, bancos e relatório de acesso (dados sensíveis) |
 | `postgres/`, `.venv/` | PostgreSQL e bibliotecas do projeto |
 
+## Contas e administrador
+
+O que vale aqui é só para o banco do próprio Oráculo (contas, memória e permissões). **Os dados
+da empresa o Oráculo só lê: nunca altera.**
+
+**Regras**
+- **Apagar: ninguém, nem o administrador.** Tirar o acesso de alguém só marca a conta como
+  removida (`usuarios.bat remover`), sem apagar nada.
+- Cada pessoa muda a **própria** conta: nome de exibição, e-mail e senha.
+- O **administrador** muda a conta de **qualquer** pessoa: nome, e-mail e senha (a senha nova é
+  gerada e mostrada uma vez).
+- Quem é administrador só se define no seu PC (`usuarios.bat permitir`); nem o administrador
+  promove alguém pelo chat.
+
+**Como mudar, no terminal e na web** (o comando não passa pelo modelo)
+
+```
+/usuario eu nome Luiz H.                    seu nome de exibição
+/usuario eu email novo@exemplo.com          seu e-mail (a memória e as permissões vão junto)
+/usuario ana@exemplo.com nome Ana Souza     só administrador
+/usuario ana@exemplo.com email ana2@exemplo.com
+/usuario ana@exemplo.com senha              só administrador: gera uma senha nova e mostra uma vez
+```
+
+A sua própria senha você troca no botão **Senha** da tela, que pede a senha atual. Depois de
+mudar o e-mail, entre de novo com o novo.
+
+**Pelo PC** (`usuarios.bat`)
+
+```
+usuarios.bat permitir administrador EMAIL
+usuarios.bat revogar administrador EMAIL
+usuarios.bat vincular EMAIL    (o terminal deste PC passa a ser essa conta)
+usuarios.bat listar
+```
+
+A conta do terminal e a da web são a mesma (a do e-mail), então a memória e a permissão são as
+mesmas nos dois. A permissão fica no banco `oraculo`, vale com qualquer modelo e aparece em
+`/memoria`. O chat não consegue dar permissão a ninguém, só ler. Colunas de senha, token e chave
+da empresa continuam escondidas.
+
 ## O que o chat pode ler
 
-190 tabelas do banco `homologacao`. Ficam bloqueados: senhas, tokens, chaves de API,
-credenciais, CPF, RG, campos JSON, tabelas de log, sessão, permissão e configuração.
-A lista exata está em `dados/acesso_do_chat.txt`. Quem bloqueia é o PostgreSQL.
+**Todas as tabelas** do esquema `public`, menos as que você escrever em
+`tabelas_bloqueadas.txt` (uma por linha). Depois de mudar o arquivo, ou de trocar de banco ou
+criar tabelas, rode `.venv\Scripts\python -m scripts.preparar_banco`.
+
+Em qualquer tabela ficam escondidas as colunas de senha, token, chave de API, credencial, CPF,
+RG e os campos JSON. Quem bloqueia é o PostgreSQL; o que ficou de fora aparece em
+`dados/acesso_do_chat.txt`.
 
 > **Atenção antes de abrir para outras pessoas:** nomes, e-mails, telefones e mensagens
 > continuam visíveis, e o chat **não separa os dados por cliente ou usuário**. Quem usar
@@ -134,13 +185,23 @@ saem do seu computador e o código precisa ser adaptado.
 
 ## Limitações
 
-- O chat abre em uma tela separada: role com a roda do mouse ou PageUp/PageDown. Para
-  copiar texto, aperte F2, selecione e tecle Enter. Não há barra de rolagem.
+- O chat abre em uma tela separada: role com a roda do mouse ou PageUp/PageDown. Não há
+  barra de rolagem, e arrastar o mouse até a borda não rola a tela sozinho.
 - É um modelo pequeno: não se compara ao GPT, pode inventar respostas e não acessa a internet.
 - Pode escolher a tabela errada ou escrever uma consulta que roda e responde outra coisa.
-- Lembra só das 3 últimas perguntas.
+- A conversa fica guardada só enquanto o chat está aberto. Em conversas longas o começo
+  deixa de caber no modelo (ele avisa) e as respostas ficam mais lentas.
+- Faz no máximo 5 consultas por pergunta. Consultas complexas podem sair erradas: confira o
+  SQL mostrado na tela.
 - Mostra no máximo 50 linhas por consulta; consultas acima de 15 segundos são canceladas.
 - Os dados são a cópia do dump: não se atualizam sozinhos.
+
+## Como ele entende o banco
+
+Antes de escrever o SQL, o modelo recebe as colunas, as ligações entre as tabelas e os
+índices. Quem decide usar um índice é o PostgreSQL; o modelo é orientado a escrever a
+consulta de um jeito que permita isso. Quando ele confundir uma tabela, escreva uma linha
+começando com `- ` em `oraculo/BANCO.md`, explicando para que ela serve.
 
 ## Alma e memória
 O jeito de conversar é inspirado no Muse, da Meta: caloroso, direto, um pouco brincalhão e
@@ -151,7 +212,7 @@ só lê o banco: não age em outros apps, não acessa a internet e não manda av
 - `oraculo/MEMORIA.md`: suas anotações à mão. O Oráculo lê as linhas que começam com `- ` e
   nunca altera o arquivo. Texto entre `<!--` e `-->` serve de orientação.
 - **O que ele aprende** fica no banco `oraculo`, separado dos dados da empresa, com data e por
-  usuário do Windows. Pode dizer "lembre que..." ou "esqueça...". Esquecer não apaga: o item
+  conta (e-mail). Pode dizer "lembre que..." ou "esqueça...". Esquecer não apaga: o item
   vai para o histórico. Esse banco fica em `dados/`: faça backup da pasta para não perdê-lo.
 - No chat, `/alma` mostra a personalidade; `/memoria`, as anotações, o aprendido e o histórico.
 - Depois de cada resposta há um passo a mais (o modelo decide o que guardar), então a próxima

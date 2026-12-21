@@ -1,7 +1,7 @@
 """Chat pela web: serve a tela e responde as perguntas. Para rodar: web.bat
 
 Escuta so neste computador (127.0.0.1); quem leva para fora e o tunel.
-Cada pessoa entra com usuario e senha e tem a propria memoria. Para criar a conta
+Cada pessoa entra com e-mail e senha e tem a propria memoria. Para criar a conta
 na tela e preciso um convite (usuarios.bat convite).
 """
 
@@ -14,7 +14,7 @@ from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from app import armazem, banco, chat, config, internet, memoria, modelo, usuarios
+from app import armazem, banco, chat, config, contas, internet, memoria, modelo, usuarios
 
 # so estes arquivos sao entregues: nenhum outro caminho do PC e alcancavel
 ARQUIVOS = {
@@ -38,7 +38,7 @@ MAXIMO_DE_SENHAS_ERRADAS = 5  # seguidas, no mesmo usuario
 BLOQUEIO_DE_LOGIN = 300  # segundos
 MAXIMO_DA_PERGUNTA = 2000  # caracteres
 MAXIMO_DO_CORPO = 16_000  # bytes
-SAUDACAO = "Oi, {}! Eu sou o Oráculo. O que você quer descobrir hoje?"
+SAUDACAO = "Oi{}! Eu sou o Oráculo. O que você quer descobrir hoje?"
 
 # ha uma placa de video so: uma pergunta por vez
 MODELO_OCUPADO = threading.Lock()
@@ -49,11 +49,12 @@ class Desconectou(Exception):
 
 
 class Sessao:
-    def __init__(self, usuario, senha_hash):
-        self.usuario = usuario
+    def __init__(self, usuario, senha_hash, apelido=None):
+        self.usuario = usuario  # o e-mail (ou o nome, nas contas antigas)
         self.senha_hash = senha_hash  # se a senha mudar, a sessao deixa de valer
         self.expira = time.time() + VALIDADE_DA_SESSAO
-        self.saudacao = SAUDACAO.format(usuario.title())
+        self.apelido = apelido
+        self.saudacao = SAUDACAO.format(f", {apelido}" if apelido else "")
         # a saudacao no historico faz o modelo saber com quem fala
         self.historico = [{"role": "assistant", "content": self.saudacao}]
 
@@ -104,20 +105,31 @@ def aprender(pergunta, enviar):
 def atender(sessao, pergunta, enviar):
     """Responde uma pergunta, mandando os eventos para a tela."""
     tela = TelaWeb(enviar)
+    if contas.eh_comando(pergunta):  # nao passa pelo modelo: a senha nova nao vai para ele
+        with armazem.como(sessao.usuario):
+            resposta = contas.tratar(pergunta)
+        enviar("texto", resposta.mostrar)
+        enviar("fim", "")
+        chat.guardar_no_historico(sessao.historico, pergunta, resposta.guardar)
+        return
     if MODELO_OCUPADO.locked():
         tela.passo("Na fila, já vou te atender", "esperar()")
     with MODELO_OCUPADO, armazem.como(sessao.usuario):
         try:
             chat.garantir_modelo(tela)
             resposta = chat.responder(pergunta, tela, tuple(sessao.historico))
-        except chat.ConsultaFalhou:
+        except chat.ConsultaFalhou as falha:
+            resposta = chat.nota_da_falha(falha)
             enviar("erro", chat.CONSULTA_FALHOU)
         except (modelo.ErroModelo, banco.ErroBanco, internet.ErroInternet) as erro:
-            enviar("erro", str(erro))
+            resposta = str(erro)
+            enviar("erro", resposta)
         else:
             chat.guardar_no_historico(sessao.historico, pergunta, resposta)
             enviar("fim", "")
             aprender(pergunta, enviar)
+            return
+        chat.guardar_no_historico(sessao.historico, pergunta, resposta)
 
 
 class Pedido(BaseHTTPRequestHandler):
@@ -217,7 +229,7 @@ class Pedido(BaseHTTPRequestHandler):
         self._responder(HTTPStatus.OK, tipo, conteudo)
 
     def _dados_da_sessao(self, sessao):
-        return {"nome": sessao.usuario.title(), "saudacao": sessao.saudacao}
+        return {"nome": sessao.apelido or sessao.usuario, "saudacao": sessao.saudacao}
 
     def _quem_sou(self):
         sessao = self._sessao()
@@ -274,7 +286,7 @@ class Pedido(BaseHTTPRequestHandler):
 
     def _abrir_sessao(self, nome, senha_hash):
         token = secrets.token_urlsafe(32)
-        sessao = SESSOES[token] = Sessao(nome, senha_hash)
+        sessao = SESSOES[token] = Sessao(nome, senha_hash, usuarios.apelido(nome))
         self._json(HTTPStatus.OK, self._dados_da_sessao(sessao),
                    [self._cookie(token, VALIDADE_DA_SESSAO)])
 
@@ -327,7 +339,7 @@ def main():
         raise SystemExit(f"A porta {config.PORTA_WEB} está ocupada ({erro}). "
                          "Feche o outro servidor ou mude PORTA_WEB em app/config.py.")
     print(f"Oráculo na web: http://localhost:{config.PORTA_WEB}  (Ctrl+C para parar)")
-    print("Crie quem pode entrar com: usuarios.bat criar NOME")
+    print("Crie quem pode entrar com: usuarios.bat criar EMAIL")
     with servidor:
         try:
             servidor.serve_forever()

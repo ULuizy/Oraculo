@@ -11,11 +11,17 @@ import hmac
 import re
 import secrets
 
+import psycopg
+
 from app import armazem
 
 MINIMO_DA_SENHA = 10
 MAXIMO_DA_SENHA = 200
-NOME_VALIDO = re.compile(r"\w[\w .-]{1,39}")
+EMAIL_VALIDO = re.compile(r"[^@\s]{1,64}@[^@\s]+\.[^@\s]{2,}")
+MAXIMO_DO_EMAIL = 254
+MAXIMO_DO_APELIDO = 40
+SEM_CONTA = "Não existe conta ativa com esse e-mail."
+EMAIL_EM_USO = "Esse e-mail já tem conta."
 
 
 class ContaRecusada(Exception):
@@ -67,21 +73,76 @@ def conferir(nome, senha):
     return guardado if guardado and senha_confere(senha, guardado) else None
 
 
-def _validar(nome, senha):
-    """Recusa nome ou senha fracos, dizendo o que corrigir."""
-    if not NOME_VALIDO.fullmatch(nome):
-        raise ContaRecusada("O usuário deve ter de 2 a 40 letras ou números.")
+def validar_email(email):
+    """Contas novas entram pelo e-mail (as antigas, com nome simples, continuam valendo)."""
+    if len(email) > MAXIMO_DO_EMAIL or not EMAIL_VALIDO.fullmatch(email):
+        raise ContaRecusada("Use um e-mail, como nome@exemplo.com.")
+
+
+def _validar_senha(nome, senha):
+    """Recusa senha fraca, dizendo o que corrigir."""
     if not MINIMO_DA_SENHA <= len(senha) <= MAXIMO_DA_SENHA:
         raise ContaRecusada(f"A senha precisa de pelo menos {MINIMO_DA_SENHA} caracteres.")
-    if nome in senha.casefold():
-        raise ContaRecusada("A senha não pode conter o nome de usuário.")
+    if nome.partition("@")[0] in senha.casefold():
+        raise ContaRecusada("A senha não pode conter o seu usuário nem a parte do e-mail antes do @.")
+
+
+def apelido(nome):
+    """Como chamar a pessoa, ou None."""
+    with armazem.conexao() as conexao:
+        linha = conexao.execute("SELECT apelido FROM usuarios WHERE nome = %s", (nome,)).fetchone()
+    return linha[0] if linha else None
+
+
+def mudar_apelido(nome, novo):
+    """A propria pessoa muda como e chamada: dado sem importancia, so dela."""
+    novo = " ".join(novo.split())
+    if not 1 <= len(novo) <= MAXIMO_DO_APELIDO:
+        raise ContaRecusada(f"O nome deve ter de 1 a {MAXIMO_DO_APELIDO} caracteres.")
+    with armazem.conexao() as conexao:
+        mudou = conexao.execute(
+            "UPDATE usuarios SET apelido = %s WHERE nome = %s AND desativado_em IS NULL",
+            (novo, nome),
+        ).rowcount
+    if not mudou:
+        raise ContaRecusada(SEM_CONTA)
+    return novo
+
+
+def redefinir_senha(nome, nova):
+    """Quem decide que pode (o administrador) e o chamador. Devolve o hash novo."""
+    senha_hash = hash_da_senha(nova)
+    with armazem.conexao() as conexao:
+        mudou = conexao.execute(
+            "UPDATE usuarios SET senha_hash = %s WHERE nome = %s AND desativado_em IS NULL",
+            (senha_hash, nome),
+        ).rowcount
+    if not mudou:
+        raise ContaRecusada(SEM_CONTA)
+    return senha_hash
+
+
+def mudar_email(antigo, novo):
+    """Muda o e-mail da conta; a memoria e os papeis passam juntos. Devolve o e-mail novo."""
+    novo = nome_padrao(novo)
+    validar_email(novo)
+    with armazem.conexao() as conexao:
+        if _nome_tem_dono(conexao, novo):
+            raise ContaRecusada(EMAIL_EM_USO)
+        try:  # a funcao do banco muda a conta, a memoria e os papeis de uma vez so
+            conexao.execute("SELECT trocar_email(%s, %s)", (antigo, novo))
+        except psycopg.errors.UniqueViolation:
+            raise ContaRecusada(EMAIL_EM_USO) from None
+        except psycopg.errors.RaiseException:
+            raise ContaRecusada(SEM_CONTA) from None
+    return novo
 
 
 def trocar_senha(nome, atual, nova):
     """A propria pessoa troca a senha. Devolve o hash novo."""
     if not conferir(nome, atual):
         raise SenhaAtualErrada("A senha atual não confere.")
-    _validar(nome, nova)
+    _validar_senha(nome, nova)
     senha_hash = hash_da_senha(nova)
     with armazem.conexao() as conexao:
         conexao.execute(
@@ -92,16 +153,18 @@ def trocar_senha(nome, atual, nova):
 
 
 def _nome_tem_dono(conexao, nome):
-    """Quem tem memoria (o usuario do terminal, por exemplo) nao pode ser imitado."""
+    """Quem tem memoria ou papel (o usuario do terminal, por exemplo) nao pode ser imitado."""
     return nome == getpass.getuser().casefold() or conexao.execute(
-        "SELECT 1 FROM lembrancas WHERE lower(usuario) = %s LIMIT 1", (nome,)
+        "SELECT 1 FROM lembrancas WHERE lower(usuario) = %(nome)s "
+        "UNION ALL SELECT 1 FROM papeis WHERE lower(usuario) = %(nome)s LIMIT 1", {"nome": nome}
     ).fetchone()
 
 
 def cadastrar(nome, senha, convite):
     """Cria a conta e gasta o convite, tudo ou nada. Devolve o hash da senha."""
     nome = nome_padrao(nome)
-    _validar(nome, senha)
+    validar_email(nome)
+    _validar_senha(nome, senha)
     senha_hash = hash_da_senha(senha)
     with armazem.conexao() as conexao:  # um erro aqui dentro desfaz o gasto do convite
         gasto = conexao.execute(
@@ -115,5 +178,5 @@ def cadastrar(nome, senha, convite):
             "INSERT INTO usuarios (nome, senha_hash) VALUES (%s, %s) ON CONFLICT DO NOTHING",
             (nome, senha_hash),
         ).rowcount:
-            raise ContaRecusada("Esse nome de usuário já está em uso.")
+            raise ContaRecusada(EMAIL_EM_USO)
     return senha_hash

@@ -14,9 +14,11 @@ ENDERECO = "http://localhost:11434/api/chat"
 ENDERECO_NA_MEMORIA = "http://localhost:11434/api/ps"
 CONTEXTO = 8192  # quantos tokens o modelo considera de uma vez
 MANTER_CARREGADO = "30m"  # sem uso, o modelo sai da memoria depois deste tempo
+RESERVA_DA_RESPOSTA = 1500  # tokens do contexto deixados livres para o modelo escrever
 
 
 ultimo_uso = (0, 0)  # (tokens lidos, tokens escritos) do ultimo pedido
+historico_cortado = False  # alguma mensagem antiga deixou de caber?
 
 
 class ErroModelo(Exception):
@@ -98,10 +100,13 @@ def _montar_mensagens(instrucoes, pergunta, historico):
 
     1 token tem uns 3 caracteres. Melhor avisar do que deixar o Ollama cortar calado.
     """
+    global historico_cortado
     fixo = len(instrucoes) + len(pergunta)
-    while historico and fixo + sum(len(m["content"]) for m in historico) > CONTEXTO * 3:
+    limite = (CONTEXTO - RESERVA_DA_RESPOSTA) * 3
+    while historico and fixo + sum(len(m["content"]) for m in historico) > limite:
         del historico[:2]  # a pergunta e a resposta mais antigas
-    if fixo > CONTEXTO * 3:
+        historico_cortado = True
+    if fixo > limite:
         raise ErroModelo("O texto ficou grande demais para o modelo. Seja mais específico.")
     return [
         {"role": "system", "content": instrucoes},

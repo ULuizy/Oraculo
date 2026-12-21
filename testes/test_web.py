@@ -16,7 +16,8 @@ SENHA = "senha-de-teste"
 
 class TestaWeb(unittest.TestCase):
     def setUp(self):
-        self.senhas = {"ana": usuarios.hash_da_senha(SENHA)}
+        self.senhas = {"ana@exemplo.com": usuarios.hash_da_senha(SENHA)}
+        self.apelidos = {"ana@exemplo.com": "Ana"}
         self.donos = []  # de quem era a memoria em cada consulta a ela
         pasta = tempfile.TemporaryDirectory()
         self.addCleanup(pasta.cleanup)
@@ -24,6 +25,7 @@ class TestaWeb(unittest.TestCase):
 
         self._trocar(config, "PASTA_DO_FRONT", new=Path(pasta.name))
         self._trocar(usuarios, "hash_guardado", new=self.senhas.get)
+        self._trocar(usuarios, "apelido", new=self.apelidos.get)
         self._trocar(web, "ESPERA_APOS_SENHA_ERRADA", new=0)
         self._trocar(web, "SESSOES", new={})
         self._trocar(web, "SENHAS_ERRADAS", new={})
@@ -36,6 +38,8 @@ class TestaWeb(unittest.TestCase):
         self._trocar(banco, "consultar", return_value=(["n"], [(5,)], False))
         self.perguntar = self._trocar(modelo, "perguntar", new=self._modelo)
         self._trocar(internet, "configurada", return_value=False)  # sem busca de verdade
+        self._trocar(armazem, "papeis", return_value=[])
+        self._trocar(armazem, "conta", return_value=("ana@exemplo.com", "Ana"))
 
         servidor = web.Servidor(("127.0.0.1", 0), web.Pedido)
         self.addCleanup(servidor.server_close)
@@ -57,9 +61,9 @@ class TestaWeb(unittest.TestCase):
             ao_receber("São ")
             ao_receber("5.")
             return "São 5."
-        campo = "tabelas" if "tabelas" in formato["properties"] else "sql"
-        return json.dumps({"tabelas": ["produtos"]} if campo == "tabelas"
-                          else {"sql": "SELECT count(*) FROM produtos"})
+        if "tabelas" in formato["properties"]:
+            return json.dumps({"tabelas": ["produtos"]})
+        return json.dumps({"consultas": ["SELECT count(*) FROM produtos"]})
 
     def pedir(self, caminho, corpo=None, cookie="", tipo="application/json"):
         """Devolve (status, cabecalhos, texto)."""
@@ -75,7 +79,7 @@ class TestaWeb(unittest.TestCase):
             with erro:
                 return erro.code, erro.headers, erro.read().decode()
 
-    def entrar(self, senha=SENHA, nome="Ana"):
+    def entrar(self, senha=SENHA, nome="Ana@Exemplo.com"):
         status, cabecalhos, _ = self.pedir("/api/entrar", {"nome": nome, "senha": senha})
         return status, (cabecalhos.get("Set-Cookie") or "")
 
@@ -100,11 +104,11 @@ class TestaWeb(unittest.TestCase):
         def cadastrar(nome, senha, convite):
             if convite != "bom":
                 raise usuarios.ContaRecusada("Convite inválido.")
-            self.senhas["bia"] = usuarios.hash_da_senha(senha)
-            return self.senhas["bia"]
+            self.senhas["bia@exemplo.com"] = usuarios.hash_da_senha(senha)
+            return self.senhas["bia@exemplo.com"]
 
         self._trocar(usuarios, "cadastrar", new=cadastrar)
-        conta = {"nome": "Bia", "senha": SENHA, "convite": "ruim"}
+        conta = {"nome": "Bia@exemplo.com", "senha": SENHA, "convite": "ruim"}
         status, _, texto = self.pedir("/api/cadastrar", conta)
         self.assertEqual((status, json.loads(texto)), (400, {"erro": "Convite inválido."}))
         status, cabecalhos, _ = self.pedir("/api/cadastrar", {**conta, "convite": "bom"})
@@ -132,6 +136,34 @@ class TestaWeb(unittest.TestCase):
         self.assertEqual(self.pedir("/api/eu", cookie=cookie)[0], 200)
         self.assertEqual(self.pedir("/api/eu", cookie=outro_aparelho)[0], 401)
 
+    def test_chama_a_pessoa_pelo_apelido(self):
+        _, _, texto = self.pedir("/api/entrar", {"nome": "ana@exemplo.com", "senha": SENHA})
+        self.assertEqual(json.loads(texto), {"nome": "Ana", "saudacao": web.SAUDACAO.format(", Ana")})
+
+    def test_sem_apelido_mostra_o_e_mail_e_cumprimenta_sem_nome(self):
+        self.apelidos.clear()
+        _, _, texto = self.pedir("/api/entrar", {"nome": "ana@exemplo.com", "senha": SENHA})
+        self.assertEqual(json.loads(texto), {"nome": "ana@exemplo.com", "saudacao": web.SAUDACAO.format("")})
+
+    def test_administrador_usa_o_comando_na_web_sem_chamar_o_modelo(self):
+        redefinidas = []
+        self._trocar(usuarios, "redefinir_senha", new=lambda conta, nova: redefinidas.append((conta, nova)))
+        self._trocar(armazem, "papeis", return_value=["administrador"])
+        self._trocar(chat, "garantir_modelo", side_effect=AssertionError("o comando nao passa pelo modelo"))
+        sessao = self.entrar()[1].split(";")[0]
+        status, _, texto = self.pedir("/api/perguntar", {"pergunta": "/usuario bia@exemplo.com senha"}, sessao)
+        eventos = [json.loads(linha) for linha in texto.splitlines()]
+        (conta, nova), = redefinidas
+        self.assertEqual((status, conta, [e["tipo"] for e in eventos]), (200, "bia@exemplo.com", ["texto", "fim"]))
+        self.assertIn(nova, eventos[0]["texto"])
+        (sessao_aberta,) = web.SESSOES.values()
+        self.assertNotIn(nova, str(sessao_aberta.historico))
+
+    def test_quem_nao_e_administrador_nao_mexe_na_conta_de_outro_pela_web(self):
+        self._trocar(usuarios, "redefinir_senha", side_effect=AssertionError("nao pode"))
+        status, _, texto = self.pedir("/api/perguntar", {"pergunta": "/usuario bia@exemplo.com senha"}, self.cookie())
+        self.assertIn("Só o administrador", json.loads(texto.splitlines()[0])["texto"])
+
     def test_cookie_protegido(self):
         status, cookie = self.entrar()
         self.assertEqual(status, 200)
@@ -144,14 +176,14 @@ class TestaWeb(unittest.TestCase):
         tipos = [evento["tipo"] for evento in eventos if evento["tipo"] != "etapa"]
         self.assertEqual(status, 200)
         self.assertEqual(tipos, ["sql", "texto", "texto", "fim", "memoria"])
-        self.assertEqual(set(self.donos), {"ana"})
+        self.assertEqual(set(self.donos), {"ana@exemplo.com"})
         self.assertNotEqual(armazem.dono(), "ana")  # o terminal continua com a dele
 
     def test_trocar_a_senha_ou_sair_encerra_a_sessao(self):
         cookie = self.cookie()
-        self.senhas["ana"] = usuarios.hash_da_senha("outra")
+        self.senhas["ana@exemplo.com"] = usuarios.hash_da_senha("outra")
         self.assertEqual(self.pedir("/api/eu", cookie=cookie)[0], 401)
-        self.senhas["ana"] = usuarios.hash_da_senha(SENHA)
+        self.senhas["ana@exemplo.com"] = usuarios.hash_da_senha(SENHA)
         cookie = self.cookie()
         self.pedir("/api/sair", {}, cookie)
         self.assertEqual(self.pedir("/api/eu", cookie=cookie)[0], 401)

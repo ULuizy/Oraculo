@@ -15,21 +15,22 @@ from functools import lru_cache
 
 from prompt_toolkit.application import Application
 from prompt_toolkit.filters import Condition
-from prompt_toolkit.formatted_text import ANSI, to_formatted_text
+from prompt_toolkit.formatted_text import ANSI, fragment_list_to_text, to_formatted_text
 from prompt_toolkit.input.win32 import ConsoleInputReader, Win32Input
 from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.key_binding.bindings.mouse import load_mouse_bindings
 from prompt_toolkit.keys import Keys
 from prompt_toolkit.layout import FormattedTextControl, HSplit, Layout, Window
 from prompt_toolkit.layout.controls import UIContent, UIControl
 from prompt_toolkit.layout.processors import AfterInput, ConditionalProcessor
-from prompt_toolkit.mouse_events import MouseEventType
+from prompt_toolkit.mouse_events import MouseButton, MouseEventType
 from prompt_toolkit.output.defaults import create_output
 from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.widgets import Frame, TextArea
 from prompt_toolkit.widgets.base import Border
 
-from app import monitor
+from app import area_de_transferencia, monitor
 from app.tela import DESTAQUE, QUADROS, TURQUESA, pintar
 
 INTERVALO_DE_DESENHO = 0.2  # segundos
@@ -39,6 +40,7 @@ SEM_DESENHO = re.compile("[\U00010000-\U0010ffff\u2700-\u27bf\u2b00-\u2bff\ufe0f
 
 # modos do console do Windows
 MOUSE, EDICAO_RAPIDA, OPCOES_ESTENDIDAS = 0x0010, 0x0040, 0x0080
+GIRO_DA_RODA = (MouseEventType.SCROLL_UP.value, MouseEventType.SCROLL_DOWN.value)
 
 # cantos arredondados na moldura
 Border.TOP_LEFT, Border.TOP_RIGHT = "╭", "╮"
@@ -84,6 +86,10 @@ def quebrar(linha, largura):
         letras = letras[comeco:]
 
 
+def _sem_cores(linha):
+    return fragment_list_to_text(to_formatted_text(ANSI(linha)))
+
+
 class Conversa(UIControl):
     """Guarda o que foi impresso e mostra o trecho que cabe na janela."""
 
@@ -92,6 +98,9 @@ class Conversa(UIControl):
         self.subida = 0  # quantas linhas a pessoa rolou para cima (0 = no fim)
         self.total = 0
         self.interromper = None  # a tarefa que deve parar na proxima escrita
+        self.selecao = None  # arraste do mouse: ((linha, coluna), (linha, coluna))
+        self.largura = 80  # da janela, no ultimo desenho
+        self.primeira = 0  # qual linha da conversa esta no alto da janela
 
     # --- o suficiente para funcionar como saida do print()
     def isatty(self):
@@ -125,26 +134,79 @@ class Conversa(UIControl):
         self.total = len(todas)
         self.subida = min(self.subida, max(0, self.total - height))
         fim = self.total - self.subida
-        visiveis = todas[max(0, fim - height):fim]
+        self.largura, self.primeira = width, max(0, fim - height)
+        visiveis = todas[self.primeira:fim]
         return UIContent(
-            get_line=lambda i: visiveis[i], line_count=len(visiveis), show_cursor=False
+            get_line=lambda i: self._marcar(visiveis[i], self.primeira + i),
+            line_count=len(visiveis), show_cursor=False,
         )
+
+    # --- marcar com o mouse, para copiar
+    def mouse_handler(self, evento):
+        if evento.button != MouseButton.LEFT:
+            return
+        ponto = (self.primeira + evento.position.y, evento.position.x)
+        if evento.event_type == MouseEventType.MOUSE_DOWN:
+            self.selecao = ponto, ponto
+        elif evento.event_type == MouseEventType.MOUSE_MOVE and self.selecao:
+            self.selecao = self.selecao[0], ponto
+
+    def _marcado(self):
+        """(comeco, fim) do que esta marcado; None para um clique sem arrastar."""
+        if self.selecao and self.selecao[0] != self.selecao[1]:
+            return sorted(self.selecao)
+        return None
+
+    def _marcar(self, letras, linha):
+        """Inverte as cores das letras marcadas."""
+        marcado = self._marcado()
+        if not marcado or not marcado[0][0] <= linha <= marcado[1][0]:
+            return letras
+        (primeira, de), (ultima, ate) = marcado
+        de = de if linha == primeira else 0
+        ate = ate if linha == ultima else len(letras)
+        return [
+            (f"{estilo} reverse" if de <= coluna <= ate else estilo, letra)
+            for coluna, (estilo, letra) in enumerate(letras)
+        ]
+
+    def selecionado(self):
+        """O texto marcado, como foi escrito (sem as quebras feitas pela largura)."""
+        marcado = self._marcado()
+        if not marcado:
+            return ""
+        (linha1, de), (linha2, ate) = (self._no_texto(*ponto) for ponto in marcado)
+        trecho = [_sem_cores(linha) for linha in self.linhas[linha1:linha2 + 1]]
+        trecho[-1] = trecho[-1][:ate + 1]
+        trecho[0] = trecho[0][de:]
+        return "\n".join(trecho)
+
+    def _no_texto(self, linha_na_janela, coluna):
+        """Onde um ponto da janela fica no texto: (linha escrita, posicao nela)."""
+        for numero, linha in enumerate(self.linhas):
+            partes = quebrar(linha, self.largura)
+            if linha_na_janela < len(partes):
+                texto, fim = _sem_cores(linha), 0
+                for parte in partes[:linha_na_janela + 1]:
+                    pedaco = "".join(letra for _, letra in parte)
+                    comeco = texto.find(pedaco, fim)
+                    fim = comeco + len(pedaco)
+                return numero, comeco + min(coluna, len(pedaco))
+            linha_na_janela -= len(partes)
+        return len(self.linhas) - 1, len(_sem_cores(self.linhas[-1]))
 
 
 class ModoDoConsole:
-    """Liga a roda do mouse; sem ela, o mouse volta a selecionar texto para copiar."""
+    """Liga o mouse do console: a roda rola e o arraste marca texto."""
 
     def __init__(self):
         self.entrada = ctypes.windll.kernel32.GetStdHandle(-10)
         atual = ctypes.c_uint32()
         ctypes.windll.kernel32.GetConsoleMode(self.entrada, ctypes.byref(atual))
         self.original = atual.value
-        self.copiando = False
 
-    def aplicar(self, copiando):
-        self.copiando = copiando
-        ligar, desligar = (EDICAO_RAPIDA, MOUSE) if copiando else (MOUSE, EDICAO_RAPIDA)
-        self._definir((self.original | ligar) & ~desligar)
+    def ligar_mouse(self):
+        self._definir((self.original | MOUSE) & ~EDICAO_RAPIDA)
 
     def devolver(self):
         self._definir(self.original)
@@ -169,18 +231,17 @@ class Janela:
         self.responder = responder  # roda a cada pergunta
         self.conversa = Conversa()
         self.tarefa = None  # o que esta rodando em segundo plano
-        self.console = None
 
     def abrir(self):
         """Abre a janela e so volta quando a pessoa sair."""
-        self.console = ModoDoConsole()
+        console = ModoDoConsole()
         app = self.montar(entrada_do_console(), create_output())
         try:
-            self.console.aplicar(copiando=False)
+            console.ligar_mouse()
             with contextlib.redirect_stdout(self.conversa):
                 app.run(pre_run=lambda: self.executar(self.preparar))
         finally:
-            self.console.devolver()
+            console.devolver()
 
     def executar(self, funcao, *argumentos):
         """Roda em segundo plano, para a janela continuar respondendo."""
@@ -221,37 +282,62 @@ class Janela:
 
         def enviar(evento):
             pergunta = campo.text.strip()
-            if not pergunta or self.tarefa:  # espera a resposta atual terminar
+            if not pergunta or self.tarefa:  # uma resposta por vez
                 return
             if pergunta.lower() == "sair":
                 evento.app.exit()
                 return
             campo.text = ""
             self.conversa.subida = 0
+            self.conversa.selecao = None
             print("\n" + pintar("você › ", TURQUESA) + pintar(pergunta, DESTAQUE))
             self.executar(self.responder, pergunta)
 
-        def interromper(evento):
-            if self.tarefa:
+        def copiar_ou_interromper(evento):
+            """Com texto marcado, copia; sem nada marcado, interrompe a resposta."""
+            marcado = (campo.buffer.copy_selection().text if campo.buffer.selection_state
+                       else self.conversa.selecionado())
+            self.conversa.selecao = None
+            if marcado:
+                try:
+                    area_de_transferencia.copiar(marcado)
+                except OSError as erro:
+                    print(f"\n{erro}")
+            elif self.tarefa:
                 self.conversa.interromper = self.tarefa
-            else:
-                evento.app.exit()
 
-        def roda(evento):
+        def colar(evento):
+            try:
+                texto = area_de_transferencia.ler()
+            except OSError as erro:
+                print(f"\n{erro}")
+                return
+            if campo.buffer.selection_state:  # colar por cima do que esta marcado
+                campo.buffer.cut_selection()
+            campo.buffer.insert_text(texto.replace("\r\n", "\n").replace("\r", "\n"))
+
+        do_mouse = load_mouse_bindings().get_bindings_for_keys((Keys.WindowsMouseEvent,))[0]
+
+        def mouse(evento):
             tipo = evento.data.split(";")[1]
-            if tipo == MouseEventType.SCROLL_UP.value:
-                self.conversa.rolar(LINHAS_POR_GIRO_DA_RODA)
-            elif tipo == MouseEventType.SCROLL_DOWN.value:
-                self.conversa.rolar(-LINHAS_POR_GIRO_DA_RODA)
+            if tipo in GIRO_DA_RODA:
+                sentido = 1 if tipo == MouseEventType.SCROLL_UP.value else -1
+                self.conversa.rolar(sentido * LINHAS_POR_GIRO_DA_RODA)
+                return None
+            if tipo == MouseEventType.MOUSE_DOWN.value:  # so uma marcacao por vez
+                campo.buffer.exit_selection()
+                self.conversa.selecao = None
+            return do_mouse.handler(evento)  # entrega a quem esta embaixo do ponteiro
 
         teclas = KeyBindings()
         teclas.add("enter")(enviar)
-        teclas.add("c-c")(interromper)
+        # eager: a biblioteca tem um atalho "Ctrl+C e outra tecla", que atrasaria a copia
+        teclas.add("c-c", eager=True)(copiar_ou_interromper)
+        teclas.add("c-v")(colar)
         teclas.add("c-d")(lambda evento: evento.app.exit())
         teclas.add("pageup")(lambda evento: self.conversa.rolar(pagina()))
         teclas.add("pagedown")(lambda evento: self.conversa.rolar(-pagina()))
-        teclas.add(Keys.WindowsMouseEvent)(roda)
-        teclas.add("f2")(lambda evento: self.console.aplicar(not self.console.copiando))
+        teclas.add(Keys.WindowsMouseEvent)(mouse)
 
         return Application(
             layout=Layout(HSplit([janela_da_conversa, Frame(campo), barra]), campo),
@@ -272,14 +358,12 @@ class Janela:
         else:
             icone, texto = AVISOS[situacao]
 
-        if self.console and self.console.copiando:
-            dica = "selecione com o mouse e Enter copia · F2 volta a rolar"
-        elif self.conversa.interromper:
+        if self.conversa.interromper:
             dica = "interrompendo..."
         elif self.conversa.subida:
             dica = "lendo acima · PageDown desce"
         else:
-            dica = f"{self.nome_modelo}  ·  F2 copiar  ·  sair para fechar"
+            dica = f"{self.nome_modelo}  ·  Ctrl+C copia  ·  Ctrl+V cola  ·  sair para fechar"
         return [
             (f"class:{situacao}", f" {icone} {texto}"),
             ("class:info", f"  ·  {dica}"),

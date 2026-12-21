@@ -71,7 +71,7 @@ def mostrar_abertura(banco):
         *([(olho, VIOLETA), ("  ", CINZA), (nome, TURQUESA)] for olho, nome in LOGO),
         [],
         [("pergunte aos seus dados", VIOLETA)],
-        [(f"banco {banco}  ·  somente leitura", CINZA)],
+        [(f"banco {banco}", CINZA)],
         [],
     ]
     borda = "─" * (LARGURA_DO_CARTAO + 6)
@@ -82,7 +82,7 @@ def mostrar_abertura(banco):
         sobra = LARGURA_DO_CARTAO - sum(len(texto) for texto, _ in partes)
         print(f"{lado}   {conteudo}{' ' * sobra}   {lado}")
     print(pintar(f"╰{borda}╯", VIOLETA))
-    print(pintar("  Roda do mouse ou PageUp rolam  ·  Ctrl+C interrompe", CINZA))
+    print(pintar("  Roda do mouse ou PageUp rolam  ·  Ctrl+C sem nada marcado interrompe", CINZA))
     print(pintar("  /alma e /memoria mostram quem ele é e o que lembra; /web pesquisa na internet", CINZA))
 
 

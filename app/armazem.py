@@ -23,9 +23,36 @@ Lembranca = namedtuple("Lembranca", "id tipo texto criada_em esquecida_em")
 _usuario_da_web = ContextVar("usuario_da_web", default=None)
 
 
+def na_web():
+    return _usuario_da_web.get() is not None
+
+
+_contas_do_windows = {}  # so guarda o que o banco respondeu, nunca uma falha
+
+
+def _conta_do_windows(usuario_windows):
+    """A conta (e-mail) ligada ao usuario do Windows por "usuarios.bat vincular", se houver."""
+    if usuario_windows not in _contas_do_windows:
+        try:
+            with conexao() as aberta:
+                linha = aberta.execute(
+                    "SELECT nome FROM usuarios WHERE lower(usuario_windows) = lower(%s)",
+                    (usuario_windows,),
+                ).fetchone()
+        except banco.ErroBanco:  # quem precisar do banco vai avisar o que fazer
+            return usuario_windows
+        _contas_do_windows[usuario_windows] = linha[0] if linha else usuario_windows
+    return _contas_do_windows[usuario_windows]
+
+
+def esquecer_contas_do_windows():
+    """Depois de mudar um e-mail: o terminal volta a procurar a conta no banco."""
+    _contas_do_windows.clear()
+
+
 def dono():
-    """De quem e a memoria: de quem entrou pela web ou, no terminal, do Windows."""
-    return _usuario_da_web.get() or getpass.getuser()
+    """De quem e a memoria: de quem entrou pela web ou, no terminal, da conta do Windows."""
+    return _usuario_da_web.get() or _conta_do_windows(getpass.getuser())
 
 
 @contextmanager
@@ -63,6 +90,25 @@ def listar(historico=False):
             (dono(), historico),
         ).fetchall()
     return [Lembranca(*linha) for linha in linhas]
+
+
+def conta():
+    """(e-mail, nome de exibicao) de quem esta falando, ou None se nao tem conta."""
+    with conexao() as aberta:
+        return aberta.execute(
+            "SELECT nome, apelido FROM usuarios WHERE nome = %s AND desativado_em IS NULL",
+            (dono(),),
+        ).fetchone()
+
+
+def papeis():
+    """Os papeis do dono. O app so le: quem concede e o scripts.usuarios."""
+    with conexao() as aberta:
+        linhas = aberta.execute(
+            "SELECT papel FROM papeis WHERE lower(usuario) = lower(%s) AND revogado_em IS NULL",
+            (dono(),),
+        ).fetchall()
+    return [papel for (papel,) in linhas]
 
 
 def mudar(esquecer=(), novas=()):

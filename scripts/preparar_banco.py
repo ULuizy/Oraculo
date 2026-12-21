@@ -1,7 +1,9 @@
 """Monta o PostgreSQL do projeto e restaura o dump de homologacao.
 
 Cria o usuario "chat_leitura", que so le e nao enxerga senhas nem tokens.
+Os dados da empresa nunca sao alterados pelo chat: so lidos.
 Pode rodar de novo: o que ja existe e mantido e as permissoes sao refeitas.
+O chat ve todas as tabelas, menos as escritas em tabelas_bloqueadas.txt.
 Para rodar:  .venv\\Scripts\\python -m scripts.preparar_banco
 """
 
@@ -17,17 +19,13 @@ from psycopg import sql
 from app import banco, config, servicos
 
 DUMP = config.RAIZ / "dados" / "dump_homologacao.sql.gz"
+BLOQUEADAS = config.RAIZ / "tabelas_bloqueadas.txt"  # voce edita
 RELATORIO = config.RAIZ / "dados" / "acesso_do_chat.txt"
 LOG_RESTAURACAO = config.RAIZ / "dados" / "restauracao.log"
 ADMIN = "postgres"
 SENHAS = ("PG_SENHA_ADMIN", "PG_SENHA_LEITURA", "PG_SENHA_APP")
 
-# O que o chat NUNCA pode ler. Na duvida, bloqueamos.
-TABELAS_BLOQUEADAS = re.compile(
-    r"token|session|^auth|permiss|oauth|social|credencia|configurac|integrac"
-    r"|webhook|loggeral|loglead|log$|_logs?(_|$)|^django_|serveruaz",
-    re.IGNORECASE,
-)
+# Colunas que o chat NUNCA le, em qualquer tabela. Na duvida, bloqueamos.
 COLUNAS_BLOQUEADAS = re.compile(
     r"passw|senha|token|secret|segredo|api_?key|(^|_)key(_|$)"
     r"|chave_(api|secreta|privada|acesso|pix)|credential|credencia|private|privad"
@@ -113,49 +111,54 @@ def criar_usuario(nome, variavel_da_senha):
         ))
 
 
-def criar_usuario_de_leitura():
+def criar_usuarios_do_chat():
     criar_usuario(config.USUARIO_LEITURA, "PG_SENHA_LEITURA")
-    usuario = sql.Identifier(config.USUARIO_LEITURA)
     with conectar_admin("postgres") as conexao:
-        for ajuste in (
-            "default_transaction_read_only = on",
-            "statement_timeout = '15s'",
-            "timezone = 'America/Sao_Paulo'",
-        ):
-            conexao.execute(sql.SQL("ALTER ROLE {} SET " + ajuste).format(usuario))
+        for ajuste in ("statement_timeout = '15s'", "timezone = 'America/Sao_Paulo'",
+                       "default_transaction_read_only = on"):
+            conexao.execute(
+                sql.SQL("ALTER ROLE {} SET " + ajuste).format(sql.Identifier(config.USUARIO_LEITURA))
+            )
+
+
+def ler_bloqueadas():
+    """Os nomes escritos em tabelas_bloqueadas.txt (nenhum, se o arquivo nao existir)."""
+    if not BLOQUEADAS.exists():
+        return set()
+    linhas = BLOQUEADAS.read_text(encoding="utf-8-sig").splitlines()
+    return {linha.partition("#")[0].strip() for linha in linhas} - {""}
 
 
 def liberar_leitura(nome_banco):
-    """Da SELECT coluna por coluna. Devolve (liberadas, tabelas e colunas bloqueadas)."""
-    usuario = sql.Identifier(config.USUARIO_LEITURA)
+    """Da SELECT coluna por coluna em todas as tabelas, menos nas bloqueadas.
+
+    Devolve (tabelas liberadas, tabelas bloqueadas, colunas bloqueadas).
+    """
+    leitor = sql.Identifier(config.USUARIO_LEITURA)
+    bloqueadas = ler_bloqueadas()
     tabelas = {}
-    liberadas, tabelas_fora, colunas_fora = 0, [], []
+    liberadas, tabelas_fora, colunas_fora = [], [], []
     with conectar_admin(nome_banco) as conexao:
         for tabela, coluna, tipo in conexao.execute(
             "SELECT table_name, column_name, data_type FROM information_schema.columns "
             "WHERE table_schema = 'public' ORDER BY table_name, ordinal_position"
         ):
             tabelas.setdefault(tabela, []).append((coluna, tipo))
-        conexao.execute(
-            sql.SQL("REVOKE SELECT ON ALL TABLES IN SCHEMA public FROM {}").format(usuario)
-        )
+        conexao.execute(sql.SQL("REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {}").format(leitor))
         for tabela, colunas in tabelas.items():
-            if TABELAS_BLOQUEADAS.search(tabela):
-                tabelas_fora.append(tabela)
-                continue
             permitidas = [
                 coluna for coluna, tipo in colunas
                 if tipo not in TIPOS_BLOQUEADOS and not COLUNAS_BLOQUEADAS.search(coluna)
             ]
+            if tabela in bloqueadas or not permitidas:
+                tabelas_fora.append(tabela)
+                continue
             colunas_fora += [f"{tabela}.{c}" for c, _ in colunas if c not in permitidas]
-            conexao.execute(
-                sql.SQL("GRANT SELECT ({}) ON {} TO {}").format(
-                    sql.SQL(", ").join(map(sql.Identifier, permitidas)),
-                    sql.Identifier("public", tabela),
-                    usuario,
-                )
-            )
-            liberadas += 1
+            conexao.execute(sql.SQL("GRANT SELECT ({}) ON {} TO {}").format(
+                sql.SQL(", ").join(map(sql.Identifier, permitidas)),
+                sql.Identifier("public", tabela), leitor,
+            ))
+            liberadas.append(tabela)
     return liberadas, tabelas_fora, colunas_fora
 
 
@@ -167,14 +170,19 @@ def main():
     if criar_banco_se_faltar(banco.NOME_BANCO):
         print("Restaurando o dump (pode demorar alguns minutos)...", flush=True)
         print(f"Erros na restauração: {restaurar(banco.NOME_BANCO)}")
-    criar_usuario_de_leitura()
+    criar_usuarios_do_chat()
     liberadas, tabelas_fora, colunas_fora = liberar_leitura(banco.NOME_BANCO)
+    if not BLOQUEADAS.exists():
+        print(f"Não achei {BLOQUEADAS}: nenhuma tabela foi bloqueada.")
+    # um nome digitado errado deixaria a tabela aberta sem ninguem notar
+    if inexistentes := sorted(ler_bloqueadas() - set(tabelas_fora)):
+        print(f"ATENÇÃO: não existem neste banco: {', '.join(inexistentes)}")
     RELATORIO.write_text(
         "TABELAS BLOQUEADAS\n" + "\n".join(tabelas_fora)
         + "\n\nCOLUNAS BLOQUEADAS\n" + "\n".join(colunas_fora) + "\n",
         encoding="utf-8",
     )
-    print(f"Tabelas liberadas: {liberadas}; bloqueadas: {len(tabelas_fora)}; "
+    print(f"Tabelas liberadas: {len(liberadas)}; bloqueadas: {len(tabelas_fora)}; "
           f"colunas bloqueadas: {len(colunas_fora)}. Detalhes em {RELATORIO}")
 
 

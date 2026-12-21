@@ -67,9 +67,11 @@ def conferir(esperado, sql, linhas):
 def avaliar(pergunta, esperado):
     """Devolve (acertou, sql, linhas)."""
     try:
-        sql, _, linhas, _ = chat.buscar_dados(pergunta)
+        consultas = chat.buscar_dados(pergunta)
     except chat.ConsultaFalhou as erro:
         return False, str(erro), []
+    sql = "; ".join(consulta.sql for consulta in consultas)
+    linhas = consultas[0].linhas if consultas else []
     return conferir(esperado, sql, linhas), sql, linhas
 
 
@@ -77,7 +79,9 @@ def main():
     banco.NOME_BANCO = "loja"  # o gabarito e o da lojinha
     # a nota nao pode depender do que esta guardado na memoria
     memoria.ARQUIVO_MEMORIA = memoria.ARQUIVO_MEMORIA.with_name("sem-memoria")
+    memoria.ARQUIVO_BANCO = memoria.ARQUIVO_BANCO.with_name("sem-dicas")  # sao de outro banco
     armazem.listar = lambda historico=False: []
+    armazem.papeis = lambda: []
     if len(sys.argv) > 1:
         modelo.MODELO = sys.argv[1]
     print(f"Modelo: {modelo.MODELO}\n")

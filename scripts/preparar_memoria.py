@@ -26,20 +26,50 @@ CREATE TABLE IF NOT EXISTS usuarios (
     criado_em     timestamptz NOT NULL DEFAULT now(),
     desativado_em timestamptz
 );
+-- apelido: como o Oraculo chama a pessoa; usuario_windows: a conta que o terminal usa
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS apelido text;
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS usuario_windows text;
+CREATE UNIQUE INDEX IF NOT EXISTS usuarios_do_windows
+    ON usuarios (lower(usuario_windows)) WHERE usuario_windows IS NOT NULL;
+-- troca o e-mail de uma conta junto com a memoria e os papeis dela, tudo ou nada; roda com
+-- o poder do dono (postgres) porque o app nao pode mexer nessas colunas. Nao apaga nada.
+CREATE OR REPLACE FUNCTION trocar_email(antigo text, novo text) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+BEGIN
+    UPDATE usuarios SET nome = novo WHERE nome = antigo AND desativado_em IS NULL;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'conta nao encontrada';
+    END IF;
+    UPDATE lembrancas SET usuario = novo WHERE lower(usuario) = antigo;
+    UPDATE papeis SET usuario = novo WHERE lower(usuario) = antigo;
+    UPDATE convites SET usado_por = novo WHERE usado_por = antigo;
+END $$;
+REVOKE ALL ON FUNCTION trocar_email(text, text) FROM PUBLIC;
 CREATE TABLE IF NOT EXISTS convites (
     codigo_hash text PRIMARY KEY,
     expira_em   timestamptz NOT NULL,
     usado_por   text,
     usado_em    timestamptz
 );
+CREATE TABLE IF NOT EXISTS papeis (
+    id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    usuario      text NOT NULL,
+    papel        text NOT NULL,
+    concedido_em timestamptz NOT NULL DEFAULT now(),
+    revogado_em  timestamptz
+);
 """
 # sem DELETE, e so a data de esquecimento pode mudar: o historico fica garantido
-# usuarios: o app cadastra e troca senha, mas nao remove nem reativa
+# usuarios: o app cadastra, troca a senha e o apelido; so renomeia pela funcao trocar_email
+# (e nunca remove nem reativa)
 # convites: o app so marca como usado; quem cria e o administrador (scripts.usuarios)
+# papeis: o app so le, para ninguem se promover pelo chat
 PERMISSOES = (
     "GRANT SELECT, INSERT, UPDATE (esquecida_em) ON lembrancas TO {0}; "
-    "GRANT SELECT, INSERT, UPDATE (senha_hash) ON usuarios TO {0}; "
-    "GRANT SELECT, UPDATE (usado_por, usado_em) ON convites TO {0}"
+    "GRANT SELECT, INSERT, UPDATE (senha_hash, apelido) ON usuarios TO {0}; "
+    "GRANT SELECT, UPDATE (usado_por, usado_em) ON convites TO {0}; "
+    "GRANT SELECT ON papeis TO {0}; "
+    "GRANT EXECUTE ON FUNCTION trocar_email(text, text) TO {0}"
 )
 
 
