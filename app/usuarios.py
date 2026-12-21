@@ -94,6 +94,15 @@ def apelido(nome):
     return linha[0] if linha else None
 
 
+def listar_contas():
+    """As contas ativas, para o administrador escolher de quem mexer."""
+    with armazem.conexao() as conexao:
+        linhas = conexao.execute(
+            "SELECT nome, coalesce(apelido, nome) FROM usuarios WHERE desativado_em IS NULL "
+            "ORDER BY nome").fetchall()
+    return [{"usuario": nome, "nome": exibicao} for nome, exibicao in linhas]
+
+
 def mudar_apelido(nome, novo):
     """A propria pessoa muda como e chamada: dado sem importancia, so dela."""
     novo = " ".join(novo.split())

@@ -21,7 +21,10 @@ class Ferramenta(NamedTuple):
 MUDAR_USUARIOS = Ferramenta(
     "mudar nome, e-mail e senha de qualquer usuário com /usuario (apagar nunca)", na_web=True
 )
-FERRAMENTAS = (MUDAR_USUARIOS,)
+EDITAR_IA = Ferramenta(
+    "ver e mudar a alma e a memória de qualquer usuário, pela página da tela", na_web=True
+)
+FERRAMENTAS = (MUDAR_USUARIOS, EDITAR_IA)
 PAPEIS = {"administrador": FERRAMENTAS}  # o administrador ganha tambem as futuras
 
 

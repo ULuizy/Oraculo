@@ -1,5 +1,6 @@
 """Testa o servidor web de verdade (HTTP), com modelo, banco e usuarios de mentira."""
 
+import collections
 import json
 import tempfile
 import threading
@@ -10,6 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from app import armazem, banco, chat, config, internet, memoria, modelo, usuarios, web
+from testes.test_fluxo import ArmazemDeMentira
 
 SENHA = "senha-de-teste"
 
@@ -24,6 +26,10 @@ class TestaWeb(unittest.TestCase):
         Path(pasta.name, "index.html").write_text("<p>tela</p>", encoding="utf-8")
 
         self._trocar(config, "PASTA_DO_FRONT", new=Path(pasta.name))
+        Path(pasta.name, "ALMA.md").write_text("Alma do projeto.", encoding="utf-8")
+        self._trocar(memoria, "ARQUIVO_ALMA", new=Path(pasta.name, "ALMA.md"))
+        self._trocar(memoria, "ARQUIVO_MEMORIA", new=Path(pasta.name, "MEMORIA.md"))
+        self._trocar(memoria, "PASTA_DAS_VERSOES", new=Path(pasta.name, "antigas"))
         self._trocar(usuarios, "hash_guardado", new=self.senhas.get)
         self._trocar(usuarios, "apelido", new=self.apelidos.get)
         self._trocar(web, "ESPERA_APOS_SENHA_ERRADA", new=0)
@@ -163,6 +169,69 @@ class TestaWeb(unittest.TestCase):
         self._trocar(usuarios, "redefinir_senha", side_effect=AssertionError("nao pode"))
         status, _, texto = self.pedir("/api/perguntar", {"pergunta": "/usuario bia@exemplo.com senha"}, self.cookie())
         self.assertIn("Só o administrador", json.loads(texto.splitlines()[0])["texto"])
+
+    def usar_memorias_por_conta(self):
+        """Uma memoria de mentira para cada dono, escolhida por armazem.dono()."""
+        falsos = collections.defaultdict(ArmazemDeMentira)
+        for nome in ("listar", "mudar"):
+            self._trocar(armazem, nome, new=lambda *a, _nome=nome, **k: getattr(
+                falsos[armazem.dono()], _nome)(*a, **k))
+        self.senhas["bia@exemplo.com"] = usuarios.hash_da_senha(SENHA)
+        self._trocar(usuarios, "listar_contas", return_value=[
+            {"usuario": "ana@exemplo.com", "nome": "Ana"}, {"usuario": "bia@exemplo.com", "nome": "Bia"}])
+        return falsos
+
+    def ia(self, caminho, corpo, cookie):
+        status, _, texto = self.pedir(f"/api/ia{caminho}", corpo, cookie)
+        return status, json.loads(texto)
+
+    def test_pessoa_comum_ve_so_a_propria_alma_e_memoria_e_nao_altera(self):
+        falsos = self.usar_memorias_por_conta()
+        falsos["bia@exemplo.com"].mudar([], [("fato", "segredo da Bia")])
+        cookie = self.cookie()
+        status, dados = self.ia("", {}, cookie)
+        self.assertEqual((status, dados["usuario"], dados["pode_alterar"], dados["pessoas"]),
+                         (200, "ana@exemplo.com", False, []))
+        self.assertEqual(dados["alma"], "Alma do projeto.")  # todos veem a alma que ja existe
+        for caminho, corpo in (("", {"usuario": "bia@exemplo.com"}),
+                               ("/texto", {"nome": "alma", "texto": "mude"}),
+                               ("/memoria", {"acao": "incluir", "texto": "x"})):
+            with self.subTest(caminho=caminho):
+                self.assertEqual(self.ia(caminho, corpo, cookie)[0], 403)
+        self.assertEqual(memoria.ler(memoria.ARQUIVO_ALMA), "Alma do projeto.")
+        self.assertEqual(falsos["ana@exemplo.com"].itens, [])
+        self.assertEqual(self.pedir("/api/ia", {}, "")[0], 401)
+
+    def test_administrador_ve_e_muda_a_alma_e_a_memoria_de_qualquer_conta(self):
+        falsos = self.usar_memorias_por_conta()
+        self._trocar(armazem, "papeis", return_value=["administrador"])
+        cookie = self.cookie()
+        status, dados = self.ia("", {"usuario": "Bia@exemplo.com"}, cookie)
+        self.assertEqual((status, dados["usuario"], dados["pode_alterar"], len(dados["pessoas"])),
+                         (200, "bia@exemplo.com", True, 2))
+        _, dados = self.ia("/texto", {"nome": "alma", "texto": "Seja breve."}, cookie)
+        self.assertEqual(dados["alma"], "Seja breve.")  # vale para todas as pessoas
+        _, dados = self.ia("/memoria", {"usuario": "bia@exemplo.com", "acao": "incluir",
+                                        "tipo": "fato", "texto": "Gosta de café"}, cookie)
+        self.assertEqual(dados["mudancas"], ["guardei: Gosta de café"])
+        self.assertEqual(memoria.ler(memoria.ARQUIVO_ALMA), "Seja breve.")
+        self.assertEqual(falsos["ana@exemplo.com"].itens, [])  # a memoria dela e a de cada um
+        ident = dados["fatos"][0]["id"]
+        _, dados = self.ia("/memoria", {"usuario": "bia@exemplo.com", "acao": "esquecer", "id": ident}, cookie)
+        self.assertEqual(dados["fatos"], [])
+
+    def test_a_tela_da_ia_recusa_pedido_ruim(self):
+        self.usar_memorias_por_conta()
+        self._trocar(armazem, "papeis", return_value=["administrador"])
+        cookie = self.cookie()
+        self.assertEqual(self.ia("", {"usuario": "sumida@exemplo.com"}, cookie)[0], 404)
+        for corpo in ({"acao": "apagar"}, {"acao": "incluir", "texto": ""}, {"acao": "esquecer", "id": "x"}):
+            with self.subTest(corpo=corpo):
+                self.assertEqual(self.ia("/memoria", corpo, cookie)[0], 400)
+        for corpo in ({"nome": "alma", "texto": "x" * (memoria.MAXIMO_DO_TEXTO + 1)},
+                      {"nome": "alma", "texto": " "}, {"nome": "outro", "texto": "x"}):
+            with self.subTest(corpo=corpo["nome"]):
+                self.assertEqual(self.ia("/texto", corpo, cookie)[0], 400)
 
     def test_cookie_protegido(self):
         status, cookie = self.entrar()

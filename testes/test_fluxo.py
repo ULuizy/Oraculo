@@ -494,6 +494,55 @@ class TestaMemoria(unittest.TestCase):
         self.assertEqual(memoria.ler(memoria.ARQUIVO_ALMA), alma)
         self.assertIn("aja:\n- Responder em tópicos", memoria.contexto())
 
+    def test_a_tela_troca_a_alma_e_as_anotacoes_guardando_a_versao_antiga(self):
+        pasta = tempfile.TemporaryDirectory()
+        self.addCleanup(pasta.cleanup)
+        alma, anotacoes = Path(pasta.name, "ALMA.md"), Path(pasta.name, "MEMORIA.md")
+        alma.write_text("Alma antiga.\n", encoding="utf-8")
+        for nome, valor in (("ARQUIVO_ALMA", alma), ("ARQUIVO_MEMORIA", anotacoes),
+                            ("PASTA_DAS_VERSOES", Path(pasta.name, "antigas"))):
+            troca = mock.patch.object(memoria, nome, valor)
+            troca.start()
+            self.addCleanup(troca.stop)
+        memoria.mudar_texto("alma", "  Alma nova.  ")
+        memoria.mudar_texto("anotacoes", "- Ao contar leads, ignorar os apagados")
+        self.assertEqual(memoria.retrato()["alma"], "Alma nova.")
+        self.assertIn("Alma nova.", memoria.contexto())
+        self.assertEqual(memoria.anotacoes(), ["Ao contar leads, ignorar os apagados"])
+        (antiga,) = Path(pasta.name, "antigas").glob("ALMA_*.md")  # a versao antiga ficou
+        self.assertEqual(antiga.read_text(encoding="utf-8"), "Alma antiga.\n")
+        memoria.mudar_texto("alma", "Alma nova.")  # igual: nao gera outra copia
+        self.assertEqual(len(list(Path(pasta.name, "antigas").glob("ALMA_*.md"))), 1)
+        for nome, texto in (("alma", "  "), ("alma", "x" * (memoria.MAXIMO_DO_TEXTO + 1)), ("outro", "x")):
+            with self.subTest(nome=nome), self.assertRaises(ValueError):
+                memoria.mudar_texto(nome, texto)
+        self.assertEqual(memoria.ler(alma), "Alma nova.")
+
+    def test_a_tela_inclui_troca_e_esquece_sem_apagar(self):
+        memoria.mudar_item("incluir", tipo="fato", texto="  Mora   em Natal ")
+        memoria.mudar_item("incluir", tipo="jeito", texto="Responder em tópicos")
+        retrato = memoria.retrato()
+        self.assertEqual([i["texto"] for i in retrato["fatos"]], ["Mora em Natal"])
+        self.assertEqual([i["texto"] for i in retrato["jeitos"]], ["Responder em tópicos"])
+        fato, jeito = retrato["fatos"][0]["id"], retrato["jeitos"][0]["id"]
+        memoria.mudar_item("trocar", fato, texto="Mora em Recife")  # o tipo continua o mesmo
+        memoria.mudar_item("esquecer", jeito)
+        retrato = memoria.retrato()
+        self.assertEqual([i["texto"] for i in retrato["fatos"]], ["Mora em Recife"])
+        self.assertEqual(retrato["jeitos"], [])
+        historico = [i.texto for i in armazem.listar(historico=True)]
+        self.assertEqual(sorted(historico), ["Mora em Natal", "Mora em Recife", "Responder em tópicos"])
+
+    def test_a_tela_recusa_o_que_nao_faz_sentido(self):
+        memoria.mudar_item("incluir", tipo="fato", texto="Gosta de café")
+        for argumentos in (("incluir", None, "fato", "  "), ("incluir", None, "outro", "x"),
+                           ("trocar", 99, "fato", "x"), ("esquecer", 99, "fato", ""),
+                           ("apagar", 1, "fato", "x"), ("trocar", 1, "fato", "")):
+            with self.subTest(argumentos=argumentos), self.assertRaises(ValueError):
+                memoria.mudar_item(*argumentos)
+        self.assertEqual(memoria.mudar_item("incluir", tipo="fato", texto="gosta de café"),
+                         ["isso já estava guardado"])
+
     def test_o_modelo_sabe_mandar_a_pessoa_para_o_comando_e_nao_guarda_a_conta(self):
         self.assertIn("/usuario", memoria.contexto())
         self.assertIn("suporte", memoria.contexto())  # a regra de nao mandar a pessoa ao suporte

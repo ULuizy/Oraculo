@@ -38,8 +38,8 @@ Da biblioteca padrão do Python (sem instalar): `json`, `urllib`, `http.client`,
 As senhas geradas ficam em `E:\llm\.env`.
 
 ## Tela web (em `E:\Frontend Oraculo`)
-Fonte [VT323](https://github.com/google/fonts/tree/main/ofl/vt323), licença OFL 1.1, copiada
-para `fonte.ttf` para a tela não depender de outro site.
+Sem bibliotecas nem fontes baixadas: usa a fonte do sistema (Segoe UI no Windows) e só
+JavaScript puro (`chat.js`, `alma.js`). A antiga fonte VT323 (`fonte.ttf`) não é mais servida.
 
 ## Serviço externo
 [Tavily](https://tavily.com): busca na internet do comando `/web` (1.000 buscas grátis por

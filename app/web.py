@@ -14,15 +14,17 @@ from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from app import armazem, banco, chat, config, contas, internet, memoria, modelo, usuarios
+from app import (armazem, banco, chat, config, contas, internet, memoria, modelo, permissoes,
+                 usuarios)
 
 # so estes arquivos sao entregues: nenhum outro caminho do PC e alcancavel
+ESTILOS = ("base", "alma", "entrada", "conversa", "painel", "trilho")
+SCRIPTS = ("base", "texto", "alma", "conversa", "painel", "trilho", "conta")
 ARQUIVOS = {
     "/": ("index.html", "text/html"),
-    "/estilo.css": ("estilo.css", "text/css"),
-    "/chat.js": ("chat.js", "text/javascript"),
     "/icone.svg": ("icone.svg", "image/svg+xml"),
-    "/fonte.ttf": ("fonte.ttf", "font/ttf"),
+    **{f"/css/{nome}.css": (f"css/{nome}.css", "text/css") for nome in ESTILOS},
+    **{f"/js/{nome}.js": (f"js/{nome}.js", "text/javascript") for nome in SCRIPTS},
 }
 CABECALHOS_DE_SEGURANCA = (
     ("Content-Security-Policy",
@@ -207,6 +209,8 @@ class Pedido(BaseHTTPRequestHandler):
     def do_POST(self):
         rotas = {"/api/entrar": self._entrar, "/api/cadastrar": self._cadastrar,
                  "/api/senha": self._trocar_senha, "/api/sair": self._sair,
+                 "/api/ia": self._ia_ver, "/api/ia/texto": self._ia_texto,
+                 "/api/ia/memoria": self._ia_memoria,
                  "/api/perguntar": self._perguntar}
         if self.path not in rotas:
             return self._erro(HTTPStatus.NOT_FOUND, "Não existe.")
@@ -283,6 +287,56 @@ class Pedido(BaseHTTPRequestHandler):
                 self._senha_errada(sessao.usuario)
             return self._erro(HTTPStatus.BAD_REQUEST, str(motivo))
         self._json(HTTPStatus.OK, {})
+
+    def _conta_da_ia(self, corpo, alterar):
+        """(e-mail, administrador?) da memoria que a tela mostra ou muda.
+
+        Qualquer pessoa ve a propria; so o administrador ve a de outros e altera tudo.
+        """
+        sessao = self._sessao()
+        if not sessao:
+            return self._erro(HTTPStatus.UNAUTHORIZED, "Entre de novo para continuar.")
+        alvo = usuarios.nome_padrao(str(corpo.get("usuario") or sessao.usuario))
+        with armazem.como(sessao.usuario):
+            administrador = permissoes.pode(permissoes.EDITAR_IA)
+        if (alterar or alvo != sessao.usuario) and not administrador:
+            return self._erro(HTTPStatus.FORBIDDEN, "Só o administrador muda a alma e a memória.")
+        if usuarios.hash_guardado(alvo) is None:
+            return self._erro(HTTPStatus.NOT_FOUND, "Não existe essa conta.")
+        return alvo, administrador
+
+    def _responder_ia(self, alvo, administrador, mudancas=()):
+        with armazem.como(alvo):
+            dados = memoria.retrato()
+        pessoas = usuarios.listar_contas() if administrador else []
+        self._json(HTTPStatus.OK, {**dados, "usuario": alvo, "pode_alterar": administrador,
+                                   "pessoas": pessoas, "mudancas": list(mudancas)})
+
+    def _ia_ver(self, corpo):
+        if conta := self._conta_da_ia(corpo, alterar=False):
+            self._responder_ia(*conta)
+
+    def _ia_texto(self, corpo):
+        """Troca a alma ou as anotacoes: valem para todas as pessoas, so o administrador muda."""
+        if not (conta := self._conta_da_ia(corpo, alterar=True)):
+            return
+        try:
+            memoria.mudar_texto(str(corpo.get("nome", "")), str(corpo.get("texto", "")))
+        except ValueError as motivo:
+            return self._erro(HTTPStatus.BAD_REQUEST, str(motivo))
+        self._responder_ia(*conta)
+
+    def _ia_memoria(self, corpo):
+        if not (conta := self._conta_da_ia(corpo, alterar=True)):
+            return
+        try:
+            with armazem.como(conta[0]):
+                mudancas = memoria.mudar_item(
+                    str(corpo.get("acao", "")), corpo.get("id"), str(corpo.get("tipo", "fato")),
+                    str(corpo.get("texto", "")))
+        except ValueError as motivo:
+            return self._erro(HTTPStatus.BAD_REQUEST, str(motivo))
+        self._responder_ia(*conta, mudancas)
 
     def _abrir_sessao(self, nome, senha_hash):
         token = secrets.token_urlsafe(32)

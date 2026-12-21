@@ -209,11 +209,21 @@ com opinião. Na primeira conversa ele se apresenta e pergunta seu nome. Diferen
 só lê o banco: não age em outros apps, não acessa a internet e não manda avisos.
 
 - `oraculo/ALMA.md`: quem o Oráculo é e como fala. Edite à vontade; vale na próxima pergunta.
-- `oraculo/MEMORIA.md`: suas anotações à mão. O Oráculo lê as linhas que começam com `- ` e
-  nunca altera o arquivo. Texto entre `<!--` e `-->` serve de orientação.
+  Vale para todas as pessoas. O administrador também pode editá-la pela página **Alma** da
+  tela (veja abaixo).
+- **Painel Alma e Memória (na tela web):** os botões **Alma** e **Memória** na barra da esquerda (ou `/alma`
+  e `/memoria` na caixa) abrem o painel **Núcleo** ao lado: a aba Alma mostra o `ALMA.md`
+  dividido pelos títulos; a aba Memória, o que o Oráculo aprendeu e as anotações (`MEMORIA.md`).
+  O administrador muda um item clicando nele e confirmando com o ✓ (ou Enter).
+  A alma e as anotações são as que já existem no projeto e valem para **todas** as pessoas. Qualquer pessoa vê, mas **só o
+  administrador altera**: salva a alma e as anotações, escolhe uma pessoa na lista e inclui,
+  troca ou esquece os fatos e jeitos dela. Nada é apagado: ao salvar, a versão anterior fica em
+  `oraculo/versoes_antigas/`. Cuidado: as anotações aparecem para todos.
 - **O que ele aprende** fica no banco `oraculo`, separado dos dados da empresa, com data e por
   conta (e-mail). Pode dizer "lembre que..." ou "esqueça...". Esquecer não apaga: o item
   vai para o histórico. Esse banco fica em `dados/`: faça backup da pasta para não perdê-lo.
-- No chat, `/alma` mostra a personalidade; `/memoria`, as anotações, o aprendido e o histórico.
+- No chat do terminal, `/alma` mostra a personalidade; `/memoria`, as anotações, o aprendido e o
+  histórico. Na web, digitar `/` abre a lista de comandos; `/quieto` esconde etapas, tempos e SQL
+  (fica guardado no navegador).
 - Depois de cada resposta há um passo a mais (o modelo decide o que guardar), então a próxima
   pergunta espera um pouco. Um modelo pequeno pode guardar coisa errada: confira de vez em quando.

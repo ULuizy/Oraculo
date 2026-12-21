@@ -36,7 +36,9 @@ testes/    test_fluxo.py, test_web.py, test_seguranca.py, avaliar_modelo.py
 dados/     dump, cluster pg/, acesso_do_chat.txt   (sensível)
 postgres/  PostgreSQL 15.20 portátil        .venv/  bibliotecas
 instalar.bat, iniciar.bat, parar.bat, web.bat, usuarios.bat, requirements.txt
-E:\Frontend Oraculo\  tela web (index.html, estilo.css, chat.js); fora deste repositório
+E:\Frontend Oraculo\  tela web, fora deste repositório: index.html, icone.svg,
+           css/ (base, alma, entrada, conversa, painel, trilho), js/ (base, texto, alma, conversa,
+           painel, trilho, conta; nesta ordem, conta.js liga tudo). Arquivo novo entra em ESTILOS/SCRIPTS do web.py
 ```
 
 ## Comandos (em `E:\llm`; sempre o Python da `.venv`)
@@ -96,10 +98,32 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
   servidor (12 h). Memória por usuário (`armazem.como`).
 - Na tela, todo texto entra por `textContent` e a CSP só permite arquivos próprios: não usar
   CDN, fonte externa nem `style=""` no HTML.
-- Visual em **pixel art** (pedido do usuário): sem cantos redondos, desenhos em quadrados e
-  fonte VT323 local (`fonte.ttf`, licença OFL em `fonte-licenca.txt`), servida pelo `web.py`.
+- Visual (redesenho pedido pelo usuário em 21/12/2026; a pixel art foi aposentada): céu escuro
+  violeta com névoa, fagulhas e grão, vidro fosco, fonte do sistema (Segoe UI; nenhuma fonte
+  baixada). A **alma** (`alma.js`) é uma íris em SVG que respira, olha para o mouse e muda com o
+  estado (repouso, ouvindo, pensando, respondendo, lembrando, atenção); fundo em canvas.
+  Intensidade: `AJUSTES` no `alma.js` e `--alma-*` no `estilo.css`. Com movimento reduzido no
+  sistema (o Windows do usuário está assim) ela fica só um pouco mais lenta
+  (`AJUSTES.calmaReduzida`), **nunca congelada**: congelada parecia travada. O usuário pediu
+  movimento mais rápido e mais vida: o olho passeia sozinho quando o mouse para, olha para a
+  caixa enquanto a pessoa digita, pisca, e os anéis acompanham o olhar. Com a aba
+  escondida, a animação para.
+- Só sinais reais: selo "Consultou o banco" (evento `sql`), âmbar "Respondendo sem consultar o
+  banco" (o `aviso`), "Pesquisou na internet"; clarão dourado quando chega `memoria`.
+  **Não há sinal de "veio da memória"** nem data de alteração da alma: não foram inventados.
+- Painel "Núcleo" (alma e memória; o usuário não gostou do primeiro, de grimório, e pediu
+  "futurista e orgânico"): seções do `ALMA.md`/`MEMORIA.md` viram fragmentos numa veia de luz
+  (`secoes()` em `js/texto.js`), memórias viram cápsulas que dissolvem ao esquecer, fundo de
+  membrana. Quando chega o evento `memoria` com o painel aberto, ele recarrega sozinho.
+- Navegação (pedido do usuário, 21/12/2026): trilho fino à esquerda (`js/trilho.js`) com Alma e
+  Memória (o painel abre colado nele; clicar de novo fecha) e, embaixo, a inicial da conta, que
+  abre Trocar senha e Sair. O topo só tem a marca. No celular o trilho vira gaveta (botão ☰).
+- `/alma`, `/memoria` e `/quieto` são resolvidos na própria tela (abrem o painel; o quieto
+  só esconde etapas e detalhes, guardado no navegador); não vão ao servidor.
 - Toda resposta HTTP informa onde termina (tamanho ou pedaços): sem isso o túnel trava.
-- Testada com dados de mentira e fotos no Edge. **Não testada com o modelo real nem pelo túnel.**
+- Testada com dados de mentira e fotos no Chrome (computador e 360 px, também sob a CSP).
+  **Não testada com o modelo real, pelo túnel, num celular de verdade nem com mouse e teclado
+  de verdade** (o olhar que segue o mouse e o menu "/" só foram vistos em foto).
 
 ## Internet (`app/internet.py`)
 - Com `/web pergunta`, ou sozinho: só quando nada foi consultado no banco,
@@ -141,7 +165,18 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
   permissão para isso. O dono é o e-mail da conta: na web, o de quem entrou; no terminal, a conta
   ligada ao usuário do Windows (`usuarios.bat vincular EMAIL`; sem ligação, o próprio usuário
   do Windows). Só o `usuarios.bat unir` move memória de um dono para outro (migração manual).
-- O programa **não escreve** em `ALMA.md` nem em `MEMORIA.md`. As linhas `- ` do `MEMORIA.md`
+- **Página "Alma" da tela web** (pedido do usuário, 21/12/2026): mostra a alma (`ALMA.md`),
+  as anotações (`MEMORIA.md`) e a memória aprendida. **Alma e anotações são únicas** (as que já
+  existem no projeto, iguais para todas as pessoas); a memória aprendida é de cada conta.
+  Qualquer pessoa vê tudo isso da própria conta; só o administrador (ferramenta `EDITAR_IA`) vê
+  a memória de outros e altera alma, anotações e memória. O servidor confere em toda rota
+  (`/api/ia`, `/api/ia/texto`, `/api/ia/memoria`), não a tela. Salvar alma ou anotações grava o
+  arquivo e guarda a versão anterior em `oraculo/versoes_antigas/` (fora do git); memória:
+  incluir, trocar (esquece a antiga e grava a nova) e esquecer, pelo `memoria.guardar`. Nada é
+  apagado. As anotações aparecem a todos: não ponha nelas o que só o administrador deve ver.
+  Não há registro de **quem** mudou. Testada só no servidor; **a página não foi vista num
+  navegador** (o navegador do ambiente não devolveu imagem nem conteúdo).
+- O programa só escreve em `ALMA.md` e `MEMORIA.md` quando o administrador salva pela página Alma. As linhas `- ` do `MEMORIA.md`
   são lidas como anotações; exemplos ficam em `<!-- -->`, sem `- `.
 - Regras fixas (não inventar, somente leitura) ficam no código, não na alma.
 - Não há reorganização periódica da memória. `MEMORIA.md` ainda é um só para todos: com vários

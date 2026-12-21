@@ -1,7 +1,7 @@
 """A alma e a memoria do Oraculo.
 
-oraculo/ALMA.md     quem ele e e como fala (so voce edita)
-oraculo/MEMORIA.md  anotacoes que voce escreve a mao
+oraculo/ALMA.md     quem ele e e como fala (voce edita; na tela, so o administrador)
+oraculo/MEMORIA.md  anotacoes que voce escreve a mao (idem)
 oraculo/BANCO.md    como o banco da empresa se organiza (voce edita)
 banco "oraculo"     o que ele aprendeu nas conversas (veja armazem.py)
 
@@ -10,6 +10,8 @@ nunca com os dados do banco.
 """
 
 import json
+import os
+from datetime import datetime
 
 from app import armazem, config, contas, modelo, permissoes
 
@@ -18,6 +20,9 @@ ARQUIVO_MEMORIA = config.RAIZ / "oraculo" / "MEMORIA.md"
 ARQUIVO_BANCO = config.RAIZ / "oraculo" / "BANCO.md"
 MAXIMO_DE_ITENS = 30  # de cada tipo, para caber no contexto do modelo
 MAXIMO_POR_ITEM = 150  # caracteres
+MAXIMO_DO_TEXTO = 4000  # caracteres da alma ou das anotacoes, pela tela
+PASTA_DAS_VERSOES = config.RAIZ / "oraculo" / "versoes_antigas"
+ARGUMENTO_DO_TIPO = {"fato": "lembrar", "jeito": "jeito"}  # para guardar()
 # tipo da lembranca -> (aviso de que entrou, aviso de que saiu por falta de espaco)
 AVISOS = {
     "fato": ("guardei", "memória cheia, esqueci a mais antiga"),
@@ -71,6 +76,55 @@ def _fatos_em_texto(ativas):
 def lembrancas_em_texto():
     """O que se sabe sobre a pessoa: anotacoes a mao e fatos aprendidos."""
     return _fatos_em_texto(armazem.listar())
+
+
+def retrato():
+    """O que a tela mostra: a alma e as anotacoes (iguais para todos) e a memoria de quem fala."""
+    ativas = armazem.listar()
+    como_item = lambda tipo: [{"id": i.id, "texto": i.texto} for i in _de_tipo(ativas, tipo)]
+    return {"alma": ler(ARQUIVO_ALMA), "anotacoes": ler(ARQUIVO_MEMORIA),
+            "fatos": como_item("fato"), "jeitos": como_item("jeito")}
+
+
+def mudar_texto(nome, texto):
+    """Troca a alma ou as anotacoes pelo texto novo. A versao anterior fica guardada."""
+    arquivo = {"alma": ARQUIVO_ALMA, "anotacoes": ARQUIVO_MEMORIA}.get(nome)
+    texto = texto.strip()
+    if not arquivo:
+        raise ValueError("Texto desconhecido.")
+    if len(texto) > MAXIMO_DO_TEXTO:
+        raise ValueError(f"O texto pode ter até {MAXIMO_DO_TEXTO} caracteres.")
+    if nome == "alma" and not texto:
+        raise ValueError("A alma não pode ficar vazia.")
+    antigo = arquivo.read_text(encoding="utf-8-sig") if arquivo.exists() else ""
+    if antigo.strip() == texto:
+        return
+    if antigo.strip():
+        PASTA_DAS_VERSOES.mkdir(exist_ok=True)
+        copia = PASTA_DAS_VERSOES / f"{arquivo.stem}_{datetime.now():%Y%m%d_%H%M%S}{arquivo.suffix}"
+        copia.write_text(antigo, encoding="utf-8")
+    provisorio = arquivo.with_name(arquivo.name + ".novo")  # grava inteiro ou nada
+    provisorio.write_text(texto + "\n", encoding="utf-8")
+    os.replace(provisorio, arquivo)
+
+
+def mudar_item(acao, item_id=None, tipo="fato", texto=""):
+    """Inclui, troca ou esquece UMA lembranca. Nada e apagado: o antigo vai para o historico."""
+    texto = " ".join(texto.split())
+    if acao not in ("incluir", "trocar", "esquecer"):
+        raise ValueError("Ação desconhecida.")
+    if acao != "esquecer" and not texto:
+        raise ValueError("Escreva o texto.")
+    if acao == "incluir":
+        if tipo not in ARGUMENTO_DO_TIPO:
+            raise ValueError("O tipo é fato ou jeito.")
+        return guardar(**{ARGUMENTO_DO_TIPO[tipo]: [texto]}) or ["isso já estava guardado"]
+    atual = next((item for item in armazem.listar() if item.id == item_id), None)
+    if not atual:
+        raise ValueError("Essa lembrança não existe mais.")
+    if acao == "esquecer":
+        return guardar(esquecer=[item_id])
+    return guardar(esquecer=[item_id], **{ARGUMENTO_DO_TIPO[atual.tipo]: [texto]})
 
 
 def conta_em_texto():
