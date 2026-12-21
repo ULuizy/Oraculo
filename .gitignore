@@ -1,0 +1,9 @@
+# Nunca enviar para um repositorio: senhas, dados reais e programas baixados
+.env
+dados/
+oraculo/MEMORIA.md
+postgres/
+.venv/
+__pycache__/
+backup/
+resultados/

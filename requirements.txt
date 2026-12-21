@@ -1,0 +1,7 @@
+# Bibliotecas Python do projeto, instaladas na pasta .venv
+# Para instalar de novo:  .venv\Scripts\python -m pip install -r requirements.txt
+psycopg==3.3.10
+psycopg-binary==3.3.10
+prompt_toolkit==3.0.53
+wcwidth==0.9.6
+tzdata==2026.6
