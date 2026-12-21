@@ -1,9 +1,37 @@
-# Nunca enviar para um repositorio: senhas, dados reais e programas baixados
+# Nunca enviar para um repositorio.
+# Atencao: estas regras nao valem para arquivo que o git ja acompanha.
+
+# senhas e chaves
 .env
+.env.*
+*.pem
+*.key
+
+# dados reais: pasta do banco e copias soltas em qualquer lugar
 dados/
+resultados/
+backup/
+*.sql
+*.sql.gz
+*.dump
+*.db
+*.sqlite
+
+# o que o Oraculo aprendeu sobre voce
 oraculo/MEMORIA.md
+
+# programas e bibliotecas baixados
 postgres/
 .venv/
+
+# gerados automaticamente
 __pycache__/
-backup/
-resultados/
+*.pyc
+*.log
+
+# configuracoes pessoais de editor, do Claude e do Windows
+.claude/settings.local.json
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
