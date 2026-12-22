@@ -147,6 +147,15 @@ def mudar_email(antigo, novo):
     return novo
 
 
+def apagar_conta(nome):
+    """Apaga a conta, a memoria e os papeis dela, sem volta. Quem decide que pode e o chamador."""
+    with armazem.conexao() as conexao:
+        try:
+            conexao.execute("SELECT apagar_conta(%s)", (nome,))
+        except psycopg.errors.RaiseException:
+            raise ContaRecusada("Não existe conta com esse e-mail.") from None
+
+
 def trocar_senha(nome, atual, nova):
     """A propria pessoa troca a senha. Devolve o hash novo."""
     if not conferir(nome, atual):

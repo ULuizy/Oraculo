@@ -27,7 +27,8 @@ Fase atual: protótipo no PC, no terminal. Depois: servidor na nuvem e chat pela
 ## Estrutura
 ```
 app/       chat.py (fluxo), modelo.py (LLM), banco.py, internet.py, memoria.py, armazem.py, janela.py, tela.py,
-           web.py (servidor HTTP), usuarios.py (login), contas.py (/usuario), permissoes.py, ...
+           web.py (servidor HTTP), usuarios.py (login), contas.py (/usuario), permissoes.py,
+           administracao.py (o que a tela de admin lê), ...
 oraculo/   ALMA.md (personalidade), BANCO.md (o que são as tabelas que o modelo confunde),
            MEMORIA.md (anotações à mão; pessoal, fora do repositório)
 scripts/   instalar.py, preparar_banco.py (cluster, dump, permissões),
@@ -36,9 +37,9 @@ testes/    test_fluxo.py, test_web.py, test_seguranca.py, avaliar_modelo.py
 dados/     dump, cluster pg/, acesso_do_chat.txt   (sensível)
 postgres/  PostgreSQL 15.20 portátil        .venv/  bibliotecas
 instalar.bat, iniciar.bat, parar.bat, web.bat, usuarios.bat, requirements.txt
-E:\Frontend Oraculo\  tela web, fora deste repositório: index.html, icone.svg,
-           css/ (base, alma, entrada, conversa, painel, trilho), js/ (base, texto, alma, conversa,
-           painel, trilho, conta; nesta ordem, conta.js liga tudo). Arquivo novo entra em ESTILOS/SCRIPTS do web.py
+E:\Frontend Oraculo\  tela web, fora deste repositório: index.html, admin.html, icone.svg,
+           css/ (base, alma, entrada, conversa, painel, trilho, admin), js/ (base, texto, alma,
+           conversa, painel, trilho, conta; admin.js só na admin.html; nesta ordem, conta.js liga tudo). Arquivo novo entra em ESTILOS/SCRIPTS do web.py
 ```
 
 ## Comandos (em `E:\llm`; sempre o Python da `.venv`)
@@ -118,6 +119,16 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
 - Navegação (pedido do usuário, 21/12/2026): trilho fino à esquerda (`js/trilho.js`) com Alma e
   Memória (o painel abre colado nele; clicar de novo fecha) e, embaixo, a inicial da conta, que
   abre Trocar senha e Sair. O topo só tem a marca. No celular o trilho vira gaveta (botão ☰).
+- **Tela de administração** (`/admin`, pedido do usuário em 21/12/2026, "tipo o admin do Django"):
+  contas (ativas e desativadas) com busca, filtros e ordem; ficha com nome, e-mail, senha gerada
+  (mostrada uma vez, nunca para a própria conta), papéis com histórico e memória com as
+  esquecidas; convites sem o código. Rotas `/api/admin`, `/api/admin/conta`, `/api/admin/mudar`,
+  todas conferem `MUDAR_USUARIOS`; mudar usa `contas.mudar` (as mesmas regras do `/usuario`) e a
+  memória usa `/api/ia/memoria`. Nunca seleciona o hash da senha. Apagar conta: ver
+  "Segurança" (`/api/admin/apagar`). Desativar, criar convite e dar papel seguem só no PC (a aba "Só no PC" mostra os comandos).
+  "Sessão aberta" é sessão não vencida no servidor, não "online". As conversas não aparecem
+  porque não são guardadas. Testada com testes e fotos com dados de mentira; **não vista no
+  navegador de verdade nem com o banco real.**
 - `/alma`, `/memoria` e `/quieto` são resolvidos na própria tela (abrem o painel; o quieto
   só esconde etapas e detalhes, guardado no navegador); não vão ao servidor.
 - Toda resposta HTTP informa onde termina (tamanho ou pedaços): sem isso o túnel trava.
@@ -161,7 +172,8 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
 - Depois de cada resposta, `memoria.aprender` olha **só a mensagem da pessoa** (nunca linhas do
   banco) e pode guardar ou esquecer fatos e jeitos. 30 ativos de cada tipo vão para o modelo.
 - O aprendido fica no banco `oraculo`, tabela `lembrancas` (`app/armazem.py`): dono, tipo, texto,
-  criada_em, esquecida_em. **Nada é apagado nem reescrito**; o usuário `oraculo_app` nem tem
+  criada_em, esquecida_em. **Nada é apagado nem reescrito** (a única exceção é apagar a
+  conta inteira, ver "Segurança"); o usuário `oraculo_app` nem tem
   permissão para isso. O dono é o e-mail da conta: na web, o de quem entrou; no terminal, a conta
   ligada ao usuário do Windows (`usuarios.bat vincular EMAIL`; sem ligação, o próprio usuário
   do Windows). Só o `usuarios.bat unir` move memória de um dono para outro (migração manual).
@@ -186,8 +198,13 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
 - **Mudar dados e apagar (pedido do usuário, 21/12/2026) valem só para o banco do próprio
   Oráculo** (`usuarios`, `lembrancas`, `papeis`), **nunca para os dados da empresa**: o chat só
   lê a empresa, e o usuário `chat_admin` (que existiu por engano) foi removido.
-- **Apagar: nunca, para ninguém**, nem o administrador. `oraculo_app` não tem DELETE nem
-  TRUNCATE; remover um usuário é só marcar `desativado_em` (`usuarios.bat remover`). Não afrouxar.
+- **Apagar: só uma conta inteira, só o administrador, só pela tela de administração** (pedido
+  do usuário em 21/12/2026, depois de avisado de que a regra antiga era "nunca"). `oraculo_app`
+  continua sem DELETE e TRUNCATE nas tabelas: só executa a função `apagar_conta` (`SECURITY
+  DEFINER`), que tira a conta, a memória dela (também as esquecidas), os papéis e o e-mail dos
+  convites. `contas.apagar` exige o e-mail digitado, recusa a própria conta e quem tem papel
+  (senão viraria jeito de tirar papel pela web). Não tem volta. Fora isso, nada é apagado:
+  esquecer memória e `usuarios.bat remover` (desativar) só marcam a data.
 - **Mudar dados de conta** (`app/contas.py`, comando `/usuario`, no terminal e na web; não passa
   pelo modelo, para a senha nova não ir para ele nem para o histórico): cada pessoa muda a própria
   conta (nome de exibição, e-mail); o **administrador** muda a de qualquer um, e só ele redefine

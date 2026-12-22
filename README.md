@@ -211,6 +211,13 @@ só lê o banco: não age em outros apps, não acessa a internet e não manda av
 - `oraculo/ALMA.md`: quem o Oráculo é e como fala. Edite à vontade; vale na próxima pergunta.
   Vale para todas as pessoas. O administrador também pode editá-la pela página **Alma** da
   tela (veja abaixo).
+- **Tela de administração (na web, só para o administrador):** o escudo na barra da esquerda
+  (ou o endereço `/admin`) abre a lista de todas as contas, com busca e filtros. Clicando numa
+  conta você vê e muda o nome de exibição, o e-mail e a senha (gerada e mostrada uma vez), os
+  papéis e a memória dela, inclusive o que foi esquecido. Também mostra os convites (sem o código).
+  No fim da ficha dá para **apagar a conta para sempre** (com a memória e os papéis): é preciso
+  digitar o e-mail dela. Não apaga a própria conta nem quem tem papel; não tem volta.
+  Desativar conta, criar convite e dar papel continuam só no PC, pelo `usuarios.bat`.
 - **Painel Alma e Memória (na tela web):** os botões **Alma** e **Memória** na barra da esquerda (ou `/alma`
   e `/memoria` na caixa) abrem o painel **Núcleo** ao lado: a aba Alma mostra o `ALMA.md`
   dividido pelos títulos; a aba Memória, o que o Oráculo aprendeu e as anotações (`MEMORIA.md`).

@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from app import armazem, banco, usuarios
+from app import administracao, armazem, banco, usuarios
 from scripts import preparar_banco, preparar_memoria
 from scripts import usuarios as cadastro
 
@@ -288,6 +288,60 @@ class TestaMemoriaNoBanco(unittest.TestCase):
         self.assertTrue(usuarios.conferir("ivo@exemplo.com", "nova senha bem longa"))
         with self.assertRaises(usuarios.ContaRecusada):
             usuarios.redefinir_senha("sumida@exemplo.com", "nova senha bem longa")
+
+    def test_a_administracao_mostra_tudo_sem_senha_nem_codigo_de_convite(self):
+        senha = cadastro.criar("Olga@exemplo.com")
+        cadastro.permitir("administrador", "olga@exemplo.com")
+        cadastro.revogar("administrador", "olga@exemplo.com")
+        cadastro.permitir("administrador", "olga@exemplo.com")
+        cadastro.criar("paulo@exemplo.com")
+        cadastro.remover("paulo@exemplo.com")
+        with mock.patch.object(armazem, "dono", return_value="olga@exemplo.com"):
+            armazem.mudar(novas=[("fato", "gosta de chá"), ("jeito", "respostas curtas")])
+            armazem.mudar(esquecer=[armazem.listar()[0].id])
+        codigo = cadastro.convidar()
+        contas = {conta["usuario"]: conta for conta in administracao.contas()}
+        olga, paulo = contas["olga@exemplo.com"], contas["paulo@exemplo.com"]
+        self.assertEqual((olga["papeis"], olga["memorias"], olga["esquecidas"], olga["desativada_em"]),
+                         (["administrador"], 1, 1, None))
+        self.assertIsNotNone(paulo["desativada_em"])
+        self.assertEqual(list(contas)[-1], "paulo@exemplo.com")  # desativadas no fim
+        self.assertEqual([p["revogado_em"] is None for p in administracao.historico_dos_papeis("olga@exemplo.com")],
+                         [False, True])
+        memoria = administracao.memoria_completa("olga@exemplo.com")
+        self.assertEqual([(m["texto"], m["esquecida_em"] is None) for m in memoria],
+                         [("respostas curtas", True), ("gosta de chá", False)])  # a mais nova primeiro
+        self.assertEqual(administracao.convites()[0]["situacao"], "valido")
+        tudo = str([administracao.contas(), administracao.convites()])
+        for segredo in (usuarios.hash_guardado("olga@exemplo.com"), usuarios.hash_do_convite(codigo), senha):
+            self.assertNotIn(segredo, tudo)
+
+    def test_apagar_conta_tira_tudo_dela_e_so_dela(self):
+        cadastro.criar("quim@exemplo.com")
+        cadastro.criar("rita@exemplo.com")
+        codigo = cadastro.convidar()
+        usuarios.cadastrar("sara@exemplo.com", "uma senha bem longa", codigo)
+        for dono in ("quim@exemplo.com", "rita@exemplo.com", "sara@exemplo.com"):
+            with mock.patch.object(armazem, "dono", return_value=dono):
+                armazem.mudar(novas=[("fato", f"de {dono}")])
+        with mock.patch.object(armazem, "dono", return_value="quim@exemplo.com"):
+            armazem.mudar(esquecer=[armazem.listar()[0].id])  # as esquecidas tambem vao
+        cadastro.permitir("administrador", "quim@exemplo.com")
+        cadastro.revogar("administrador", "quim@exemplo.com")
+        usuarios.apagar_conta("quim@exemplo.com")
+        usuarios.apagar_conta("sara@exemplo.com")
+        contas = [conta["usuario"] for conta in administracao.contas()]
+        self.assertNotIn("quim@exemplo.com", contas)
+        self.assertEqual(administracao.memoria_completa("quim@exemplo.com"), [])
+        self.assertEqual(administracao.historico_dos_papeis("quim@exemplo.com"), [])
+        self.assertEqual([c["usado_por"] for c in administracao.convites() if c["situacao"] == "usado"], [None])
+        self.assertEqual([m["texto"] for m in administracao.memoria_completa("rita@exemplo.com")],
+                         ["de rita@exemplo.com"])  # a outra conta fica inteira
+        with self.assertRaises(usuarios.ContaRecusada):
+            usuarios.apagar_conta("quim@exemplo.com")
+        with self.assertRaises(banco.ERRO_DE_CONSULTA):  # o leitor do chat nem chama a funcao
+            with banco.conectar(BANCO_DE_TESTE) as aberta:
+                aberta.execute("SELECT apagar_conta('rita@exemplo.com')")
 
     def test_o_app_nao_cria_convite_nem_apaga_ou_reativa_usuario(self):
         senha = cadastro.criar("Ana@exemplo.com")

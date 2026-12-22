@@ -1,6 +1,7 @@
 """Cria o banco "oraculo": o que o assistente aprende e quem entra pela web.
 
-Precisa do cluster criado pelo preparar_banco. Pode rodar de novo: nada e apagado.
+Precisa do cluster criado pelo preparar_banco. Pode rodar de novo: nada e apagado
+(a unica forma de apagar e a funcao apagar_conta, que o administrador usa pela tela).
 Para rodar:  .venv\\Scripts\\python -m scripts.preparar_memoria
 """
 
@@ -58,6 +59,21 @@ CREATE TABLE IF NOT EXISTS papeis (
     concedido_em timestamptz NOT NULL DEFAULT now(),
     revogado_em  timestamptz
 );
+-- apaga UMA conta inteira, a pedido do administrador (pedido do usuario em 21/12/2026). O app
+-- nao tem DELETE nas tabelas: so pode chamar esta funcao, que roda com o poder do dono.
+-- Quem pode (administrador, nunca a propria conta nem quem tem papel) e conferido no app.
+CREATE OR REPLACE FUNCTION apagar_conta(alvo text) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+BEGIN
+    DELETE FROM usuarios WHERE nome = alvo;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'conta nao encontrada';
+    END IF;
+    DELETE FROM lembrancas WHERE lower(usuario) = alvo;
+    DELETE FROM papeis WHERE lower(usuario) = alvo;
+    UPDATE convites SET usado_por = NULL WHERE usado_por = alvo;
+END $$;
+REVOKE ALL ON FUNCTION apagar_conta(text) FROM PUBLIC;
 """
 # sem DELETE, e so a data de esquecimento pode mudar: o historico fica garantido
 # usuarios: o app cadastra, troca a senha e o apelido; so renomeia pela funcao trocar_email
@@ -69,7 +85,8 @@ PERMISSOES = (
     "GRANT SELECT, INSERT, UPDATE (senha_hash, apelido) ON usuarios TO {0}; "
     "GRANT SELECT, UPDATE (usado_por, usado_em) ON convites TO {0}; "
     "GRANT SELECT ON papeis TO {0}; "
-    "GRANT EXECUTE ON FUNCTION trocar_email(text, text) TO {0}"
+    "GRANT EXECUTE ON FUNCTION trocar_email(text, text) TO {0}; "
+    "GRANT EXECUTE ON FUNCTION apagar_conta(text) TO {0}"
 )
 
 

@@ -14,14 +14,15 @@ from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from app import (armazem, banco, chat, config, contas, internet, memoria, modelo, permissoes,
-                 usuarios)
+from app import (administracao, armazem, banco, chat, config, contas, internet, memoria, modelo,
+                 permissoes, usuarios)
 
 # so estes arquivos sao entregues: nenhum outro caminho do PC e alcancavel
-ESTILOS = ("base", "alma", "entrada", "conversa", "painel", "trilho")
-SCRIPTS = ("base", "texto", "alma", "conversa", "painel", "trilho", "conta")
+ESTILOS = ("base", "alma", "entrada", "conversa", "painel", "trilho", "admin")
+SCRIPTS = ("base", "texto", "alma", "conversa", "painel", "trilho", "conta", "admin")
 ARQUIVOS = {
     "/": ("index.html", "text/html"),
+    "/admin": ("admin.html", "text/html"),  # a pagina e publica; os dados, so para o administrador
     "/icone.svg": ("icone.svg", "image/svg+xml"),
     **{f"/css/{nome}.css": (f"css/{nome}.css", "text/css") for nome in ESTILOS},
     **{f"/js/{nome}.js": (f"js/{nome}.js", "text/javascript") for nome in SCRIPTS},
@@ -211,6 +212,8 @@ class Pedido(BaseHTTPRequestHandler):
                  "/api/senha": self._trocar_senha, "/api/sair": self._sair,
                  "/api/ia": self._ia_ver, "/api/ia/texto": self._ia_texto,
                  "/api/ia/memoria": self._ia_memoria,
+                 "/api/admin": self._admin_ver, "/api/admin/conta": self._admin_conta,
+                 "/api/admin/mudar": self._admin_mudar, "/api/admin/apagar": self._admin_apagar,
                  "/api/perguntar": self._perguntar}
         if self.path not in rotas:
             return self._erro(HTTPStatus.NOT_FOUND, "Não existe.")
@@ -233,7 +236,10 @@ class Pedido(BaseHTTPRequestHandler):
         self._responder(HTTPStatus.OK, tipo, conteudo)
 
     def _dados_da_sessao(self, sessao):
-        return {"nome": sessao.apelido or sessao.usuario, "saudacao": sessao.saudacao}
+        with armazem.como(sessao.usuario):
+            administrador = permissoes.pode(permissoes.MUDAR_USUARIOS)
+        return {"nome": sessao.apelido or sessao.usuario, "saudacao": sessao.saudacao,
+                "administrador": administrador}
 
     def _quem_sou(self):
         sessao = self._sessao()
@@ -337,6 +343,67 @@ class Pedido(BaseHTTPRequestHandler):
         except ValueError as motivo:
             return self._erro(HTTPStatus.BAD_REQUEST, str(motivo))
         self._responder_ia(*conta, mudancas)
+
+    def _administrador(self):
+        """A sessao, se quem pede e administrador; senao responde o erro e devolve None."""
+        sessao = self._sessao()
+        if not sessao:
+            return self._erro(HTTPStatus.UNAUTHORIZED, "Entre pelo chat para continuar.")
+        with armazem.como(sessao.usuario):
+            if not permissoes.pode(permissoes.MUDAR_USUARIOS):
+                return self._erro(HTTPStatus.FORBIDDEN, "Só o administrador entra aqui.")
+        return sessao
+
+    def _admin_ver(self, _):
+        if not (sessao := self._administrador()):
+            return
+        agora = time.time()
+        com_sessao = {aberta.usuario for aberta in SESSOES.values() if aberta.expira > agora}
+        self._json(HTTPStatus.OK, {
+            "eu": sessao.usuario, "contas": administracao.contas(), "com_sessao": sorted(com_sessao),
+            "convites": administracao.convites(),
+            "so_no_pc": [{"acao": acao, "comando": comando} for acao, comando in administracao.SO_NO_PC],
+        })
+
+    def _responder_ficha(self, usuario, extras=None):
+        self._json(HTTPStatus.OK, {
+            "usuario": usuario, "papeis": administracao.historico_dos_papeis(usuario),
+            "memoria": administracao.memoria_completa(usuario), **(extras or {})})
+
+    def _admin_conta(self, corpo):
+        if self._administrador():
+            self._responder_ficha(usuarios.nome_padrao(str(corpo.get("usuario", ""))))
+
+    def _admin_mudar(self, corpo):
+        """Muda nome, e-mail ou senha de uma conta, com as regras do comando /usuario."""
+        if not (sessao := self._administrador()):
+            return
+        alvo = usuarios.nome_padrao(str(corpo.get("usuario", "")))
+        campo = str(corpo.get("campo", ""))
+        try:
+            with armazem.como(sessao.usuario):
+                mudanca = contas.mudar(alvo, campo, str(corpo.get("valor", "")))
+        except usuarios.ContaRecusada as motivo:
+            return self._erro(HTTPStatus.BAD_REQUEST, str(motivo))
+        if alvo == sessao.usuario:  # a propria conta: esta sessao acompanha a mudanca
+            sessao.usuario = mudanca.conta
+            sessao.apelido = mudanca.valor if campo == "nome" else sessao.apelido
+        # a senha gerada vai so nesta resposta: nao fica em lugar nenhum
+        self._responder_ficha(mudanca.conta, {"senha_nova": mudanca.valor} if campo == "senha" else None)
+
+    def _admin_apagar(self, corpo):
+        """Apaga uma conta para sempre; as sessoes dela caem junto."""
+        if not (sessao := self._administrador()):
+            return
+        alvo = usuarios.nome_padrao(str(corpo.get("usuario", "")))
+        try:
+            with armazem.como(sessao.usuario):
+                contas.apagar(alvo, str(corpo.get("confirmacao", "")))
+        except usuarios.ContaRecusada as motivo:
+            return self._erro(HTTPStatus.BAD_REQUEST, str(motivo))
+        for token in [token for token, aberta in SESSOES.items() if aberta.usuario == alvo]:
+            del SESSOES[token]
+        self._json(HTTPStatus.OK, {"apagada": alvo})
 
     def _abrir_sessao(self, nome, senha_hash):
         token = secrets.token_urlsafe(32)
