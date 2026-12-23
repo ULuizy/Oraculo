@@ -27,6 +27,7 @@ from app import config
 from app.nucleo import (
     armazem, banco, chat, contas, decisao, empresas, internet, memoria, modelo, usuarios,
 )
+from app.nucleo.conectores import TIPOS
 from app.terminal import area_de_transferencia, conversa, monitor
 from app.terminal.janela import Conversa, Janela
 from app.terminal.tela import Tela
@@ -78,7 +79,7 @@ class ArmazemDeMentira:
 
 def usar_empresa_de_mentira(teste, **acesso):
     """Quem fala e da primeira empresa e ve tudo."""
-    ficticio = banco.Acesso("loja", **acesso)
+    ficticio = banco.Acesso(TIPOS["postgresql"], **acesso)
     for alvo, nome, valor in (
         (empresas, "atual", lambda: mock.Mock(id=empresas.DA_CASA, nome="Minha empresa")),
         (empresas, "acesso", lambda: ficticio),

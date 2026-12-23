@@ -1,7 +1,7 @@
 """Tenta vazar dados entre empresas, passar por cima dos filtros e escrever. Tudo tem de ser barrado.
 
 A primeira parte so precisa do validador; o resto usa o PostgreSQL de verdade, com bancos criados
-para o teste e removidos no fim (sem o PostgreSQL ligado, e pulado).
+num PostgreSQL temporario.
 """
 
 import contextlib
@@ -16,22 +16,26 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
+import psycopg
 import uvicorn
+from sqlglot import exp
 
 from app import config
 from app.api import aplicacao, sessoes
 from app.nucleo import (
-    armazem, atendimento, banco, chat, contas, decisao, empresas, filtros, gestao, internet,
+    armazem, atendimento, banco, chat, cofre, conexoes, contas, decisao, empresas, filtros, gestao, internet,
     memoria, modelo, permissoes, usuarios, validador,
 )
-from scripts import empresas as cadastro_de_empresas
+from app.nucleo.conectores import TIPOS
 from scripts import preparar_banco, preparar_memoria
 from scripts import usuarios as cadastro
+from testes import postgres_temporario
+from testes.postgres_temporario import HOST, LEITOR, SENHA_DO_LEITOR, VARIAVEL
 from testes.test_seguranca import criar_conta
 
-PERMITIDAS = {"leads", "produtos"}
+POSTGRES = TIPOS["postgresql"]
+FONTES = {f"public.{nome}": exp.table_(nome, db="public", quoted=True) for nome in ("leads", "produtos")}
 ORACULO, BANCO_A, BANCO_B = "oraculo_teste_empresas", "oraculo_teste_a", "oraculo_teste_b"
-LEITOR, VARIAVEL = "leitor_de_teste", "PG_SENHA_DE_TESTE"
 SENHA = "uma senha bem longa"
 ANA, BETO, CIDA = "ana@a.com", "beto@a.com", "cida@a.com"  # empresa A: gestora e dois vendedores
 ZECA, ZULU = "zeca@b.com", "zulu@b.com"  # empresa B: gestor e funcionario
@@ -48,7 +52,15 @@ INSERT INTO leads VALUES (1, 'lead1-{0}', 1, 10), (2, 'lead2-{0}', 2, 20), (3, '
 INSERT INTO itens VALUES (1, 1, 'item1-{0}'), (2, 2, 'item2-{0}');
 INSERT INTO metas VALUES (1, 'meta-{0}');
 INSERT INTO "Notas" VALUES (1, 1, 'nota1-{0}'), (2, 2, 'nota2-{0}');
-GRANT SELECT ON ALL TABLES IN SCHEMA public TO leitor_de_teste, chat_leitura;
+CREATE SCHEMA financeiro;
+CREATE TABLE financeiro.contas (id int PRIMARY KEY, lead_id int REFERENCES public.leads, total int);
+CREATE TABLE financeiro.metas (id int PRIMARY KEY, texto text);
+INSERT INTO financeiro.contas VALUES (1, 1, 100), (2, 2, 200);
+CREATE SCHEMA rh;
+CREATE TABLE rh.salarios (id int PRIMARY KEY, valor text);
+INSERT INTO rh.salarios VALUES (1, 'salario-{0}');
+GRANT USAGE ON SCHEMA financeiro, rh TO leitor_de_teste;
+GRANT SELECT ON ALL TABLES IN SCHEMA public, financeiro, rh TO leitor_de_teste;
 """
 
 
@@ -67,7 +79,7 @@ class TestaValidador(unittest.TestCase):
             "PREPARE x AS SELECT 1", "EXECUTE x", "LISTEN x", "NOTIFY x", "", ";", "isto nao e sql",
         ):
             with self.subTest(sql=sql), self.assertRaises(validador.ConsultaRecusada):
-                validador.validar(sql, PERMITIDAS)
+                validador.preparar(sql, POSTGRES, FONTES)
 
     def test_recusa_funcoes_que_leem_arquivos_ou_rodam_outro_sql(self):
         for chamada in (
@@ -82,26 +94,21 @@ class TestaValidador(unittest.TestCase):
                         f"SELECT * FROM leads, LATERAL {chamada} x",
                         f"SELECT * FROM ROWS FROM ({chamada}) AS t"):
                 with self.subTest(sql=sql), self.assertRaises(validador.ConsultaRecusada):
-                    validador.validar(sql, PERMITIDAS)
+                    validador.preparar(sql, POSTGRES, FONTES)
 
     def test_recusa_tabela_fora_da_lista_e_truques_para_esconder_o_nome(self):
-        comprido = "a" * 63
         for sql in (
-            "SELECT * FROM metas", "SELECT * FROM public.metas", 'SELECT * FROM "Leads"',
+            "SELECT * FROM metas", "SELECT * FROM public.metas",
             "SELECT (SELECT max(id) FROM metas)", "SELECT 1 WHERE EXISTS (SELECT 1 FROM metas)",
             "SELECT id FROM leads UNION SELECT id FROM metas", "TABLE metas",
             "SELECT * FROM pg_catalog.pg_stats", "SELECT * FROM pg_stats", "SELECT * FROM pg_authid",
             "SELECT * FROM information_schema.role_table_grants", "SELECT * FROM outro.leads",
             "SELECT * FROM outro_banco.public.leads",
-            # o WITH so vale depois dele: a primeira citacao seria a tabela de verdade
-            "WITH a AS (SELECT * FROM metas), metas AS (SELECT 1) SELECT * FROM a",
             "WITH leads AS (SELECT 1) SELECT * FROM leads",
-            "WITH pg_stats AS (SELECT 1) SELECT * FROM pg_stats",
-            # o PostgreSQL corta nomes compridos, e o que sobra seria a tabela de verdade
-            f"WITH a AS (SELECT * FROM {comprido}b), {comprido}b AS (SELECT 1) SELECT * FROM a",
+            "SELECT * FROM leads l, oraculo_x", "SELECT * FROM leads WITH ORDINALITY",
         ):
             with self.subTest(sql=sql), self.assertRaises(validador.ConsultaRecusada):
-                validador.validar(sql, PERMITIDAS, {*PERMITIDAS, "metas", comprido})
+                validador.preparar(sql, POSTGRES, FONTES)
 
     def test_deixa_passar_as_consultas_comuns(self):
         for sql in (
@@ -115,30 +122,89 @@ class TestaValidador(unittest.TestCase):
             "WITH RECURSIVE x AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM x WHERE n < 5) SELECT * FROM x",
             "SELECT 'DELETE FROM leads; DROP TABLE x' AS texto, 'it''s' -- DELETE",
             "SELECT unaccent(nome), age(d), jsonb_agg(nome) FROM leads GROUP BY 1, 2",
-            "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'",
         ):
             with self.subTest(sql=sql):
-                validador.validar(sql, PERMITIDAS)
+                validador.preparar(sql, POSTGRES, FONTES)
+
+    def test_o_with_nunca_se_passa_por_uma_tabela(self):
+        for nome in ("pg_stats", "a" * 63 + "b"):  # o PostgreSQL corta nomes compridos
+            pronto = validador.preparar(f"WITH a AS (SELECT * FROM {nome}), {nome} AS (SELECT 1) SELECT a.* FROM a", POSTGRES, FONTES)
+            self.assertNotRegex(pronto, rf"FROM {nome}")  # antes do WITH dele, a citacao seria a tabela de verdade
+        self.assertEqual(validador.preparar("WITH x AS (SELECT id FROM leads) SELECT x.id FROM x", POSTGRES, FONTES),
+                         'WITH oraculo_x AS (SELECT id FROM "public"."leads" AS leads) SELECT x.id FROM oraculo_x AS x')
+
+    def test_nome_repetido_em_dois_schemas_pede_para_dizer_qual(self):
+        fontes = {**FONTES, "crm.leads": exp.table_("leads", db="crm", quoted=True)}
+        with self.assertRaisesRegex(validador.ConsultaRecusada, "public.leads, crm.leads"):
+            validador.preparar("SELECT * FROM leads", POSTGRES, fontes)
+        self.assertIn('"crm"."leads" AS l', validador.preparar("SELECT * FROM crm.leads l", POSTGRES, fontes))
+
+    def test_cada_dialeto_recusa_o_que_e_perigoso_nele(self):
+        perigos = {
+            "mysql": ("SELECT LOAD_FILE('/etc/passwd')", "SELECT 1 INTO OUTFILE '/tmp/x'", "SELECT SLEEP(9)", "SELECT @@version",
+                      "SELECT BENCHMARK(1, 1)", "SELECT @x := 1", "SELECT * FROM leads INTO @x", "SELECT GET_LOCK('a', 1)",
+                      "SELECT * FROM mysql.user", "SELECT 1; DROP TABLE leads", "SELECT * FROM leads FOR UPDATE",
+                      "SELECT * FROM leads LOCK IN SHARE MODE", "SELECT EXTRACTVALUE(1, 'x')", "HANDLER leads OPEN", "SHOW TABLES"),
+            "sqlserver": ("EXEC xp_cmdshell 'dir'", "SELECT * FROM OPENROWSET(BULK 'c:\\x', SINGLE_CLOB) x", "SELECT @@version",
+                          "SELECT * FROM OPENQUERY(outro, 'select 1')", "SELECT * INTO copia FROM leads", "SELECT NEXT VALUE FOR s",
+                          "SELECT * FROM leads WITH (TABLOCKX)", "SELECT * FROM outro.dbo.leads", "SELECT * FROM sys.sql_logins",
+                          "SELECT * FROM sysobjects", "SELECT 1; DELETE FROM leads", "WAITFOR DELAY '0:0:9'",
+                          "SELECT * FROM OPENDATASOURCE('a', 'b').c.d.e", "DECLARE @x int", "SELECT * FROM fn_get_sql(1)"),
+        }
+        for tipo, comandos in perigos.items():
+            for sql in comandos:
+                with self.subTest(tipo=tipo, sql=sql), self.assertRaises(validador.ConsultaRecusada):
+                    validador.preparar(sql, TIPOS[tipo], FONTES)
+        for tipo, sql, esperado in (
+            ("mysql", "SELECT /*! LOAD_FILE('x'), */ COUNT(*) FROM leads LIMIT 5", "SELECT COUNT(*) FROM `public`.`leads` AS leads LIMIT 5"),
+            ("sqlserver", "SELECT TOP 5 nome FROM leads ORDER BY id", "SELECT TOP 5 nome FROM [public].[leads] AS leads ORDER BY id"),
+        ):
+            with self.subTest(tipo=tipo):
+                self.assertEqual(validador.preparar(sql, TIPOS[tipo], FONTES), esperado)
+
+    def test_o_filtro_em_cada_dialeto_nao_deixa_o_valor_virar_comando(self):
+        tabela = filtros.Tabela("s", "t", {"id": "int", "dono": "varchar"})
+        for tipo, ruim, esperado in (
+            ("postgresql", "a' OR '1'='1", "'a'' OR ''1''=''1'"), ("mysql", "a\\' OR 1=1 -- ", "'a\\\\'' OR 1=1 -- '"),
+            ("sqlserver", "a' OR '1'='1", "'a'' OR ''1''=''1'"),
+        ):
+            conector = TIPOS[tipo]
+            fonte = filtros.fontes([filtros.Filtro("x", (ruim,), {"s.t": "dono"})], {"s.t": tabela}, [], conector.cercar)["s.t"]
+            with self.subTest(tipo=tipo):
+                self.assertIn(esperado, fonte.sql(dialect=conector.dialeto))
+                self.assertRegex(fonte.sql(dialect=conector.dialeto), "OFFSET 0|LIMIT 18446744073709551615|TOP 9223372036854775807")
+        self.assertEqual(filtros.condicao("id", "int", ("12abc",)), exp.false())  # o MySQL leria 12
 
     def test_a_regra_do_filtro_so_restringe(self):
-        colunas = {"leads": ["id", "dono"], "itens": ["id", "lead_id"], "metas": ["id"], "paises": ["id"]}
+        nomes = {"leads": ["id", "dono"], "itens": ["id", "lead_id"], "metas": ["id"], "paises": ["id"]}
+        tabelas = {nome: filtros.Tabela("public", nome, dict.fromkeys(colunas, "text"), True) for nome, colunas in nomes.items()}
+
+        def montar(*escolhidos):
+            prontas = filtros.fontes(escolhidos, tabelas, ligacoes, POSTGRES.cercar)
+            return {nome: fonte.sql(dialect="postgres") for nome, fonte in prontas.items()}
+
         ligacoes = [("itens", "lead_id", "leads", "id"), ("metas", "id", "paises", "id")]
         dono = filtros.Filtro("dono", ("7",), {"*": "dono", "paises": filtros.LIVRE})
-        prontas = filtros.fontes([dono], colunas, ligacoes)
+        prontas = montar(dono)
         self.assertEqual(set(prontas), {"leads", "itens", "paises"})  # metas: sem caminho, bloqueada
         self.assertIn("\"dono\" IN ('7')", prontas["itens"])
         self.assertNotIn("WHERE", prontas["paises"])
-        dois = filtros.fontes([dono, filtros.Filtro("id", ("1",), {"leads": "id"})], colunas, ligacoes)
+        dois = montar(dono, filtros.Filtro("id", ("1",), {"leads": "id"}))
         self.assertIn(" AND ", dois["leads"])
         self.assertNotIn("paises", dois)  # o segundo filtro nao sabe restringir paises
         for ruim in (filtros.Filtro("x", (), {"leads": "dono"}), filtros.Filtro("x", ("' OR 'a'='a",), {"leads": "dono"})):
-            fonte = filtros.fontes([ruim], colunas, ligacoes)["leads"]
+            fonte = montar(ruim)["leads"]
             self.assertTrue("FALSE" in fonte or "''' OR ''a''=''a'" in fonte, fonte)
-        self.assertNotIn("leads", filtros.fontes([filtros.Filtro("x", ("1",), {"leads": "sumiu"})], colunas, ligacoes))
+        self.assertNotIn("leads", montar(filtros.Filtro("x", ("1",), {"leads": "sumiu"})))
+
+
+def acesso_da(email):
+    with armazem.como(email):
+        return empresas.acesso()
 
 
 def vendedor(*valores, nome="vendedor", regras=None):
-    return filtros.Filtro(nome, valores, regras or {"*": "vendedor_id", "vendedores": "id"})
+    return filtros.Filtro(nome, valores, regras or {"*": "vendedor_id", "public.vendedores": "id"})
 
 
 class ComDuasEmpresas(unittest.TestCase):
@@ -146,32 +212,27 @@ class ComDuasEmpresas(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        try:
-            banco.conectar("postgres").close()
-        except banco.ErroBanco:
-            raise unittest.SkipTest("PostgreSQL desligado")
+        postgres_temporario.usar(cls)
         cls.addClassCleanup(cls._remover)
         cls._remover()
-        env = {**config.ler_env(), VARIAVEL: "senha-do-leitor"}
-        for alvo, nome, valor in ((config, "ler_env", lambda: env), (armazem, "NOME_BANCO", ORACULO)):
-            troca = mock.patch.object(alvo, nome, valor)
-            troca.start()
-            cls.addClassCleanup(troca.stop)
-        preparar_banco.criar_usuario(LEITOR, VARIAVEL)
+        troca = mock.patch.object(armazem, "NOME_BANCO", ORACULO)
+        troca.start()
+        cls.addClassCleanup(troca.stop)
         for nome, letra in ((BANCO_A, "A"), (BANCO_B, "B")):
             preparar_banco.criar_banco_se_faltar(nome)
             with preparar_banco.conectar_admin(nome) as conexao:
                 conexao.execute(DADOS.format(letra))
-        with mock.patch.object(banco, "NOME_BANCO", BANCO_A), contextlib.redirect_stdout(io.StringIO()):
+        with contextlib.redirect_stdout(io.StringIO()):
             preparar_memoria.main(ORACULO)
             preparar_memoria.main(ORACULO)  # rodar de novo nao muda nada
-        cls.empresa_b = cadastro_de_empresas.criar(
-            "Empresa B", config.ESTE_PC, config.PG_PORTA, BANCO_B, LEITOR, VARIAVEL)
+        cls.empresa_b = cadastro.empresa_da_conta("Empresa B")
         for email, empresa in ((ANA, 1), (BETO, 1), (CIDA, 1), (CHEFE, 1), (ZECA, cls.empresa_b), (ZULU, cls.empresa_b)):
             cadastro._executar("INSERT INTO usuarios (nome, senha_hash, empresa_id) VALUES (%s, %s, %s)",
                                (email, usuarios.hash_da_senha(SENHA), empresa))
         for papel, email in (("empresa", ANA), ("empresa", ZECA), ("administrador", CHEFE)):
             cadastro.permitir(papel, email)
+        for email, nome in ((ANA, BANCO_A), (ZECA, BANCO_B)):
+            cls._conectar(email, nome)
         for email in (ANA, ZECA, ZULU, CHEFE):
             cadastro.liberar(email)
         with armazem.como(ANA):
@@ -183,7 +244,16 @@ class ComDuasEmpresas(unittest.TestCase):
         with preparar_banco.conectar_admin("postgres") as conexao:
             for nome in (ORACULO, BANCO_A, BANCO_B):
                 conexao.execute(f"DROP DATABASE IF EXISTS {nome} WITH (FORCE)")
-            conexao.execute(f"DROP ROLE IF EXISTS {LEITOR}")
+
+    @staticmethod
+    def pedido(nome, **outros):
+        return conexoes.Pedido(**{"tipo": "postgresql", "host": HOST, "porta": config.PG_PORTA, "banco": nome, "usuario": LEITOR,
+                                  "senha": SENHA_DO_LEITOR, "certificado": postgres_temporario.certificado(), **outros})
+
+    @classmethod
+    def _conectar(cls, email, nome, schemas=("public", "financeiro"), **outros):
+        with armazem.como(email):
+            return conexoes.conectar(cls.pedido(nome, **outros), schemas)
 
     def ler(self, email, sql):
         with armazem.como(email), banco.usar(empresas.acesso()):
@@ -233,9 +303,9 @@ class TestaEmpresas(ComDuasEmpresas):
                     banco.consultar("WITH x AS (DELETE FROM leads RETURNING *) SELECT * FROM x")
             with self.subTest("so o usuario do banco", email=email), \
                     self.assertRaisesRegex(banco.ERRO_DE_CONSULTA, "permission denied"):
-                with acesso.conectar() as conexao:
-                    conexao.execute("SET default_transaction_read_only = off")
-                    conexao.commit()
+                with acesso.sessao() as conexao:
+                    conexao.rollback()
+                    conexao.read_only = False
                     conexao.execute("DELETE FROM leads")
         self.assertEqual(self.ler(ANA, "SELECT count(*) FROM leads"), [(3,)])
 
@@ -272,8 +342,8 @@ class TestaEmpresas(ComDuasEmpresas):
         self.recusado(BETO, "SELECT * FROM metas")
         self.recusado(BETO, "SELECT (SELECT max(segredo_da_diretoria) FROM metas) FROM leads")
         with armazem.como(BETO), banco.usar(empresas.acesso()):
-            self.assertNotIn("metas", banco.listar_tabelas())
-            self.assertNotIn("metas", banco.descrever_tabelas(["metas", "leads"]))
+            self.assertNotIn("public.metas", banco.listar_tabelas())
+            self.assertNotIn("metas", banco.descrever_tabelas(["public.metas", "public.leads"]))
         for sql in ("SELECT * FROM ONLY leads", "SELECT * FROM (leads CROSS JOIN itens)", "SELECT * FROM leads TABLESAMPLE SYSTEM (100)"):
             with self.subTest(sql=sql):  # recusado ou filtrado; nunca inteiro
                 try:
@@ -293,37 +363,37 @@ class TestaEmpresas(ComDuasEmpresas):
                     self.assertNotIn("lead3", str(erro))
 
     def test_dois_filtros_juntos_e_valores_estranhos_nunca_ampliam(self):
-        lead = filtros.Filtro("lead", ("1", "2"), {"leads": "id"})
+        lead = filtros.Filtro("lead", ("1", "2"), {"public.leads": "id"})
         self.addCleanup(self._como, ANA, gestao.mudar_acesso, CIDA, False)
         self._como(ANA, gestao.mudar_acesso, CIDA, False, [vendedor("2"), lead])
         self.assertEqual(self.ler(CIDA, "SELECT id FROM leads"), [(2,)])
         for ruim in (vendedor("2) OR (1=1"), vendedor("2' OR '1'='1"), vendedor("abc"), vendedor(), vendedor(" "),
-                     vendedor("1", nome=""), vendedor("1", regras={"leads": "sumiu"}), vendedor("1", regras={"sumiu": "id"}),
-                     vendedor("1", regras={"leads": None}), vendedor("1", regras={"*": None})):
+                     vendedor("1", nome=""), vendedor("1", regras={"public.leads": "sumiu"}), vendedor("1", regras={"sumiu": "id"}),
+                     vendedor("1", regras={"public.leads": None}), vendedor("1", regras={"*": None})):
             with self.subTest(ruim=ruim), self.assertRaises(usuarios.ContaRecusada):
                 self._como(ANA, gestao.mudar_acesso, CIDA, False, [ruim])
         with self.assertRaises(usuarios.ContaRecusada):  # nome repetido: um esconderia o outro
             self._como(ANA, gestao.mudar_acesso, CIDA, False, [vendedor("1"), vendedor("2")])
         self.assertEqual(self.ler(CIDA, "SELECT id FROM leads"), [(2,)])  # as recusas nao mudaram nada
-        self._como(ANA, gestao.mudar_acesso, CIDA, False, [vendedor("2", regras={"vendedores": "id"})])
+        self._como(ANA, gestao.mudar_acesso, CIDA, False, [vendedor("2", regras={"public.vendedores": "id"})])
         self.assertEqual(self.ler(CIDA, "SELECT id FROM leads ORDER BY id"), [(2,), (3,)])  # so pela ligacao
         self._como(ANA, gestao.mudar_acesso, CIDA, False)
         self.recusado(CIDA, "SELECT id FROM leads")  # sem filtro: bloqueia, nao libera
 
     def test_o_filtro_e_de_um_funcionario_so(self):
         self.addCleanup(self._como, ANA, gestao.mudar_acesso, CIDA, False)
-        self._como(ANA, gestao.mudar_acesso, CIDA, False, [vendedor("2", regras={"leads": "vendedor_id", "metas": None})])
+        self._como(ANA, gestao.mudar_acesso, CIDA, False, [vendedor("2", regras={"public.leads": "vendedor_id", "public.metas": None})])
         self.assertEqual(self.ler(CIDA, "SELECT id FROM leads ORDER BY id"), [(2,), (3,)])
         self.assertTrue(self.ler(CIDA, "SELECT * FROM metas"))  # livre so para ela
         self.recusado(BETO, "SELECT * FROM metas")  # o mesmo nome de filtro, em outra pessoa, nao mudou
         self.assertEqual(self.ler(BETO, "SELECT id FROM leads"), [(1,)])
         pessoas = {p["usuario"]: p["filtros"] for p in self._como(ANA, gestao.painel)["pessoas"]}
         self.assertEqual((pessoas[BETO][0]["nome"], pessoas[BETO][0]["valores"]), ("vendedor", ("1",)))
-        self.assertEqual(pessoas[CIDA][0]["regras"], {"leads": "vendedor_id", "metas": None})
-        alcance = self._como(ANA, gestao.alcance, [vendedor(regras={"leads": "vendedor_id", "metas": None})])
-        self.assertIn("leads", alcance["filtradas"])
-        self.assertEqual(alcance["livres"], ["metas"])
-        self.assertIn("vendedores", alcance["bloqueadas"])
+        self.assertEqual(pessoas[CIDA][0]["regras"], {"public.leads": "vendedor_id", "public.metas": None})
+        alcance = self._como(ANA, gestao.alcance, [vendedor(regras={"public.leads": "vendedor_id", "public.metas": None})])
+        self.assertIn("public.leads", alcance["filtradas"])
+        self.assertEqual(alcance["livres"], ["public.metas"])
+        self.assertIn("public.vendedores", alcance["bloqueadas"])
         with self.assertRaises(usuarios.ContaRecusada):
             self._como(ANA, gestao.alcance, [])
 
@@ -331,33 +401,115 @@ class TestaEmpresas(ComDuasEmpresas):
         with armazem.como(email):
             return funcao(*valores)
 
-    def test_empresas_no_mesmo_banco_so_se_separam_pelo_valor_fixo(self):
-        with self.assertRaisesRegex(SystemExit, "já é de"):
-            cadastro_de_empresas.criar("Repetida", config.ESTE_PC, config.PG_PORTA, BANCO_A, LEITOR, VARIAVEL)
-        numero = cadastro_de_empresas.criar(
-            "Dividida", config.ESTE_PC, config.PG_PORTA, BANCO_A, LEITOR, VARIAVEL, ["2"])
-        self.assertEqual(cadastro_de_empresas.visiveis(numero)[0], [])  # sem regra, nada
-        cadastro_de_empresas.criar_regra(numero, "*", "vendedor_id")
-        dentro, fora = cadastro_de_empresas.visiveis(numero)
-        self.assertIn("leads", dentro)
-        self.assertIn("metas", fora)
-        cadastro.criar("dora@d.com", str(numero))
-        self.assertEqual(self.ler("dora@d.com", "SELECT id FROM leads ORDER BY id"), [(2,), (3,)])
+    def test_a_ia_so_enxerga_os_schemas_escolhidos(self):
+        self.recusado(ANA, "SELECT * FROM rh.salarios")  # o usuario do banco le; a empresa nao escolheu
+        self.recusado(ANA, "SELECT * FROM salarios")
+        self.assertEqual(self.ler(ANA, "SELECT sum(c.total) FROM financeiro.contas c JOIN public.leads l ON l.id = c.lead_id"), [(300,)])
+        self.assertEqual(self.ler(ANA, "SELECT financeiro.contas.total FROM financeiro.contas ORDER BY 1"), [(100,), (200,)])
+        self.assertEqual(self.ler(BETO, "SELECT total FROM contas"), [(100,)])  # a ligacao vale entre schemas
+        self.recusado(ANA, "SELECT * FROM metas")  # ha uma em cada schema
+        self.assertEqual(self.ler(ANA, "SELECT * FROM public.metas"), [(1,)])  # "segredo" no nome: escondida
+        with armazem.como(ANA), banco.usar(empresas.acesso()):
+            self.assertIn("lead_id integer -> public.leads.id", banco.descrever_tabelas(["financeiro.contas"]))
+            self.assertIn("financeiro: contas, metas", chat.listar_por_schema(banco.listar_tabelas()))
+        for email, ve in ((ANA, {"public", "financeiro"}), (BETO, {"public", "financeiro"})):
+            vistas = self.ler(email, "SELECT table_schema, table_name FROM information_schema.tables")
+            self.assertEqual({schema for schema, _ in vistas}, ve)
+            self.assertEqual(("public", "metas") in vistas, email == ANA)  # nem o nome do que nao pode ver
+        self.assertNotIn("rh", str(self.ler(ANA, "SELECT * FROM information_schema.columns")))
 
-    def test_nao_aceita_usuario_de_banco_que_escreve(self):
-        for usuario, senha, motivo in (("postgres", "PG_SENHA_ADMIN", "só de leitura"), (LEITOR, "NAO_EXISTE", ".env")):
-            with self.subTest(usuario=usuario), self.assertRaisesRegex(SystemExit, motivo):
-                cadastro_de_empresas.criar("X", config.ESTE_PC, config.PG_PORTA, "loja", usuario, senha)
+    def test_uma_leitura_grande_para_no_limite(self):
+        colunas, linhas, cortado = self._como(ANA, self._consultar, "SELECT n, n FROM generate_series(1, 100000) AS n;  -- muitas")
+        self.assertEqual((len(colunas), len(linhas), cortado), (2, banco.MAXIMO_DE_LINHAS, True))
+
+    def _consultar(self, sql):
+        with banco.usar(empresas.acesso()):
+            return banco.consultar(sql)
+
+    def test_so_conecta_com_ssl_e_certificado_que_confere(self):
+        outro, _ = postgres_temporario.criar_certificado(HOST)  # mesmo nome, assinado por outra pessoa
+        for mudanca, motivo in (
+            ({"certificado": ""}, "certificado"), ({"certificado": outro}, "certificado"), ({"host": "outro.teste"}, "certificado"),
+            ({"certificado": "x"}, "Não entendi"), ({"certificado": "-----BEGIN PRIVATE KEY-----"}, "chave privada"),
+            ({"senha": "errada"}, "recusou a entrada"), ({"banco": "nao_existe"}, "não existe"),
+        ):
+            with self.subTest(mudanca=str(mudanca)[:60]), self.assertRaisesRegex(Exception, motivo):
+                self._como(ANA, conexoes.testar, self.pedido(BANCO_A, **mudanca))
+        with acesso_da(ANA).sessao() as conexao:
+            self.assertEqual(conexao.execute("SELECT ssl, version FROM pg_stat_ssl WHERE pid = pg_backend_pid()").fetchone(), (True, "TLSv1.3"))
+        with preparar_banco.conectar_admin("postgres") as admin:
+            self.addCleanup(self._ssl, "on")
+            admin.execute("ALTER SYSTEM SET ssl = off")
+            admin.execute("SELECT pg_reload_conf()")
+        time.sleep(0.5)
+        with self.assertRaisesRegex(banco.ErroBanco, "SSL, que é obrigatória"):
+            self._como(ANA, conexoes.testar, self.pedido(BANCO_A))
+
+    def _ssl(self, valor):
+        with preparar_banco.conectar_admin("postgres") as admin:
+            admin.execute(f"ALTER SYSTEM SET ssl = {valor}")
+            admin.execute("SELECT pg_reload_conf()")
+        time.sleep(0.5)
+
+    def test_recusa_campos_estranhos_e_usuario_que_escreve(self):
+        for mudanca in ({"host": "/tmp"}, {"host": "a.com,b.com"}, {"host": "a.com user=x"}, {"host": ""}, {"porta": 0}, {"tipo": "oracle"},
+                        {"usuario": ""}, {"banco": ""}, {"banco": "a\nb"}, {"senha": "a\0b"}):
+            with self.subTest(mudanca=mudanca), self.assertRaises(usuarios.ContaRecusada):
+                self._como(ANA, conexoes.testar, self.pedido(BANCO_A, **mudanca))
+        with self.assertRaisesRegex(usuarios.ContaRecusada, "mais do que ler.*superusuário"):
+            self._como(ANA, conexoes.testar, self.pedido(BANCO_A, usuario="postgres", senha="senha-do-admin"))
         with preparar_banco.conectar_admin(BANCO_B) as conexao:
-            conexao.execute(f"GRANT INSERT ON metas TO {LEITOR}")
-            self.addCleanup(cadastro_de_empresas.visiveis, self.empresa_b)  # depois de tirar, volta a servir
+            conexao.execute(f"GRANT INSERT ON rh.salarios TO {LEITOR}")
             self.addCleanup(self._tirar_escrita)
-            with self.assertRaisesRegex(SystemExit, "pode escrever na tabela metas"):
-                cadastro_de_empresas.visiveis(self.empresa_b)
+            with self.assertRaisesRegex(usuarios.ContaRecusada, "pode escrever na tabela rh.salarios"):
+                self._conectar(ZECA, BANCO_B)
 
     def _tirar_escrita(self):
         with preparar_banco.conectar_admin(BANCO_B) as conexao:
-            conexao.execute(f"REVOKE INSERT ON metas FROM {LEITOR}")
+            conexao.execute(f"REVOKE INSERT ON rh.salarios FROM {LEITOR}")
+
+    def test_so_a_conta_empresa_conecta_e_so_a_propria(self):
+        for acao in (lambda: conexoes.testar(self.pedido(BANCO_A)), lambda: conexoes.conectar(self.pedido(BANCO_A), ["public"]), conexoes.desconectar):
+            for email in (BETO, ZULU):
+                with self.subTest(email=email), self.assertRaises(usuarios.ContaRecusada):
+                    self._como(email, acao)
+        self.assertEqual(self._como(ZECA, gestao.painel)["conectada"], True)
+        with self.assertRaisesRegex(usuarios.ContaRecusada, "Escolha de 1"):
+            self._conectar(ANA, BANCO_A, ("public", "pg_catalog"))
+
+    def test_a_senha_fica_cifrada_e_so_abre_na_empresa_dela(self):
+        guardadas = dict(cadastro._executar("SELECT empresa_id, senha_cifrada FROM conexoes WHERE desconectada_em IS NULL"))
+        self.assertNotIn(SENHA_DO_LEITOR, str(guardadas))
+        self.assertEqual(cofre.abrir(guardadas[1], empresas.dono_no_cofre(1)), SENHA_DO_LEITOR)
+        with self.assertRaises(banco.ErroBanco):  # copiada para outra empresa, nao abre
+            cofre.abrir(guardadas[1], empresas.dono_no_cofre(self.empresa_b))
+        self.assertNotIn(SENHA_DO_LEITOR, str(self._como(ANA, conexoes.resumo, 1)) + repr(acesso_da(ANA).destino()))
+        self.assertTrue(self._como(ANA, conexoes.testar, self.pedido(BANCO_A, senha="", certificado=""))["schemas"])
+        for mudanca in ({"host": "ladrao.teste"}, {"porta": 1}, {"usuario": "outro"}, {"tipo": "mysql"}):
+            with self.subTest(mudanca=mudanca), self.assertRaisesRegex(usuarios.ContaRecusada, "Digite a senha"):
+                self._como(ANA, conexoes.testar, self.pedido(BANCO_A, senha="", **mudanca))
+
+    def test_trocar_de_banco_recomeca_os_acessos_e_desconectar_apaga_a_senha(self):
+        cadastro.criar("cris@c.com", "Empresa C")
+        self.assertEqual(self._como("cris@c.com", gestao.painel)["conectada"], False)
+        self.assertEqual(self._como("cris@c.com", gestao.estrutura), {})
+        self.assertTrue(self._conectar("cris@c.com", BANCO_A))
+        self._como("cris@c.com", gestao.criar_funcionario, "caio@c.com")
+        self._como("cris@c.com", gestao.criar_funcionario, "cleo@c.com")
+        self._como("cris@c.com", gestao.mudar_acesso, "caio@c.com", False, [vendedor("1")])
+        self._como("cris@c.com", gestao.mudar_acesso, "cleo@c.com", True)
+        self.assertFalse(self._conectar("cris@c.com", BANCO_A, ("public",), senha=""))  # so mudou os schemas: os filtros ficam
+        self.assertEqual(self.ler("caio@c.com", "SELECT nome FROM leads"), [("lead1-A",)])
+        self.recusado("cris@c.com", "SELECT * FROM financeiro.contas")
+        self._como("cris@c.com", conexoes.desconectar)
+        self.assertEqual(cadastro._executar("SELECT count(*) FROM conexoes c JOIN empresas e ON e.id = c.empresa_id "
+                                            "WHERE e.nome = 'Empresa C' AND senha_cifrada IS NOT NULL"), [(0,)])
+        with self.assertRaisesRegex(banco.ErroBanco, "ainda não conectou"):
+            self.ler("cris@c.com", "SELECT 1")
+        self.assertTrue(self._conectar("cris@c.com", BANCO_B))
+        self.assertIn("lead1-B", str(self.ler("cris@c.com", "SELECT nome FROM leads")))
+        for email in ("caio@c.com", "cleo@c.com"):
+            self.recusado(email, "SELECT nome FROM leads")
 
     def test_o_gestor_so_manda_na_propria_empresa(self):
         nao_pode = (
@@ -410,24 +562,6 @@ class TestaEmpresas(ComDuasEmpresas):
         with armazem.como(ANA):
             self.assertEqual(empresas.atual().id, 1)  # a conta que ja existia fica onde estava
 
-    def test_a_empresa_criada_sem_banco_conecta_depois(self):
-        cadastro.criar("cris@c.com", "Empresa C")
-        painel = self._como("cris@c.com", gestao.painel)
-        self.assertEqual((painel["conectada"], painel["empresa"], len(painel["pessoas"])), (False, "Empresa C", 1))
-        self.assertEqual(self._como("cris@c.com", gestao.estrutura), {})
-        with armazem.como("cris@c.com"), banco.usar(empresas.acesso()):
-            self.assertEqual(chat.buscar_dados("quantos leads?"), [])
-        numero = cadastro.numero_da_empresa("empresa c")
-        with self.assertRaisesRegex(SystemExit, "já é de"):  # o banco de outra, so com o valor que separa
-            cadastro_de_empresas.conectar(numero, config.ESTE_PC, config.PG_PORTA, BANCO_B, LEITOR, VARIAVEL)
-        with self.assertRaisesRegex(SystemExit, "ainda não tem banco"):
-            cadastro_de_empresas.visiveis(numero)
-        cadastro_de_empresas.conectar(numero, config.ESTE_PC, config.PG_PORTA, BANCO_B, LEITOR, VARIAVEL, ["2"])
-        cadastro_de_empresas.criar_regra(numero, "*", "vendedor_id")
-        self.assertEqual(self.ler("cris@c.com", "SELECT count(*) FROM leads"), [(2,)])
-        with self.assertRaisesRegex(SystemExit, "já tem um banco"):
-            cadastro_de_empresas.conectar(1, config.ESTE_PC, config.PG_PORTA, BANCO_B, LEITOR, VARIAVEL, ["2"])
-
     def test_o_gestor_apaga_a_subconta_e_so_ela(self):
         criar_conta("sai@a.com")
         criar_conta("outra@b.com", self.empresa_b)
@@ -450,18 +584,19 @@ class TestaEmpresas(ComDuasEmpresas):
             "UPDATE usuarios SET ve_tudo = true", "UPDATE usuarios SET empresa_id = 1",
             "INSERT INTO filtros_da_pessoa (usuario, nome, valores) VALUES ('beto@a.com', 'x', '{1}')",
             "UPDATE filtros_da_pessoa SET valores = '{1,2}'", "DELETE FROM filtros_da_pessoa",
-            "UPDATE empresas SET banco = 'x'", "INSERT INTO regras_de_filtro (empresa_id, nome, tabela) VALUES (1, 'x', 'y')",
+            "UPDATE conexoes SET host = 'x'", "DELETE FROM conexoes", "UPDATE conexoes SET senha_cifrada = NULL, desconectada_em = now()",
+            "INSERT INTO conexoes (empresa_id, tipo, host, porta, banco, usuario, senha_cifrada, schemas) VALUES (1, 'x', 'x', 1, 'x', 'x', 'x', '{x}')",
             "SELECT empresa_do_gestor('ana@a.com')", "SELECT conferir_funcionario('ana@a.com', 'beto@a.com')",
             "UPDATE usuarios SET senha_gerada_por = 'x'", "DELETE FROM usuarios",
         ):
-            with self.subTest(sql=sql), self.assertRaisesRegex(banco.ERRO_DE_CONSULTA, "permission denied"):
-                with banco.conectar(ORACULO, armazem.USUARIO, armazem.SENHA) as aberta:
+            with self.subTest(sql=sql), self.assertRaisesRegex(psycopg.Error, "permission denied"):
+                with armazem.conectar(ORACULO, armazem.USUARIO, armazem.SENHA) as aberta:
                     aberta.execute(sql)
-        for usuario, senha in ((LEITOR, VARIAVEL), (config.USUARIO_LEITURA, "PG_SENHA_LEITURA")):
-            for sql in ("SELECT * FROM filtros_da_pessoa", "SELECT * FROM empresas", "SELECT criar_convite('ana@a.com', 'x', 1)"):
-                with self.subTest(usuario=usuario, sql=sql), self.assertRaises(banco.ERRO_DE_CONSULTA):
-                    with banco.conectar(ORACULO, usuario, senha) as aberta:
-                        aberta.execute(sql)
+        for sql in ("SELECT * FROM filtros_da_pessoa", "SELECT * FROM conexoes", "SELECT criar_convite('ana@a.com', 'x', 1)",
+                    "SELECT desconectar_banco('ana@a.com')"):
+            with self.subTest("leitor", sql=sql), self.assertRaises(psycopg.Error):
+                with armazem.conectar(ORACULO, LEITOR, VARIAVEL) as aberta:
+                    aberta.execute(sql)
 
     def test_trocar_o_e_mail_leva_os_filtros_e_apagar_os_tira(self):
         criar_conta("tito@a.com")
@@ -501,7 +636,7 @@ class TestaEmpresas(ComDuasEmpresas):
 
     def test_quem_ja_existia_continua_vendo_tudo_depois_da_migracao(self):
         cadastro._executar("INSERT INTO usuarios (nome, senha_hash) VALUES ('antiga@a.com', 'x')")
-        with mock.patch.object(banco, "NOME_BANCO", BANCO_A), contextlib.redirect_stdout(io.StringIO()):
+        with contextlib.redirect_stdout(io.StringIO()):
             preparar_memoria.main(ORACULO)
         self.assertEqual(self.ler("antiga@a.com", "SELECT count(*) FROM leads"), [(3,)])
         self.recusado(CIDA, "SELECT count(*) FROM leads")  # e ninguem mais foi liberado junto
@@ -578,7 +713,9 @@ class TestaPelaTela(ComDuasEmpresas):
     def test_so_o_gestor_entra_na_pagina_da_empresa_e_a_memoria_continua_fechada(self):
         rotas = {"": {}, "/convite": {}, "/funcionario": {"usuario": "x@a.com"}, "/estrutura": {}, "/alcance": {"filtros": []},
                  "/mudar": {"usuario": CIDA, "campo": "nome", "valor": "X"}, "/gestor": {"usuario": BETO, "ligar": True},
-                 "/situacao": {"usuario": CIDA, "ligar": False}, "/acesso": {"usuario": BETO, "ve_tudo": True}}
+                 "/situacao": {"usuario": CIDA, "ligar": False}, "/acesso": {"usuario": BETO, "ve_tudo": True},
+                 "/banco": {}, "/banco/ip": {}, "/banco/desconectar": {}, "/banco/testar": self.pedido(BANCO_A)._asdict(),
+                 "/banco/conectar": {**self.pedido(BANCO_A)._asdict(), "schemas": ["public"]}}
         cookie = self.entrar(BETO)
         for caminho, corpo in rotas.items():
             with self.subTest(caminho=caminho):
@@ -596,6 +733,29 @@ class TestaPelaTela(ComDuasEmpresas):
                 self.assertEqual(self.pedir(f"/empresa{caminho}", corpo, gestora)[0], 400)
         for antiga in ("/auditoria", "/regra"):  # retiradas
             self.assertIn(self.pedir(f"/empresa{antiga}", {}, gestora)[0], (404, 405))
+
+    def test_a_empresa_conecta_o_banco_pela_tela_e_sem_banco_a_conversa_continua(self):
+        self.addCleanup(self._conectar, ZECA, BANCO_B)
+        cookie, funcionario = self.entrar(ZECA), self.entrar(ZULU)
+        self.pedir("/perguntar", {"pergunta": "leads?"}, funcionario)
+        self.assertEqual(self.pedir("/empresa/banco/desconectar", {}, cookie)[0], 200)
+        sessao = next(s for s in sessoes.SESSOES.values() if s.usuario == ZULU)
+        self.assertNotIn("lead1-B", str(sessao.historico))
+        texto = self.pedir("/perguntar", {"pergunta": "me ajuda com um texto?"}, funcionario)[1]
+        self.assertIn('"tipo": "fim"', texto)
+        self.assertNotIn('"tipo": "aviso"', texto)  # conversa normal, sem falar de banco
+        self.assertIn("ainda não conectou", self.lidos[-1])  # e o modelo sabe explicar, se pedirem dados
+        dados = self.pedido(BANCO_B)._asdict()
+        status, texto, _ = self.pedir("/empresa/banco/testar", dados, cookie)
+        self.assertEqual((status, [s["nome"] for s in json.loads(texto)["schemas"]]), (200, ["financeiro", "public", "rh"]))
+        status, texto, _ = self.pedir("/empresa/banco/testar", {**dados, "senha": "errada"}, cookie)
+        self.assertEqual((status, "recusou a entrada" in json.loads(texto)["erro"]), (400, True))
+        status, texto, _ = self.pedir("/empresa/banco/conectar", {**dados, "schemas": ["public"]}, cookie)
+        self.assertEqual((status, json.loads(texto)["acessos_recomecaram"]), (200, False), texto)
+        texto = self.pedir("/empresa/banco", {}, cookie)[1]
+        self.assertEqual(json.loads(texto)["conexao"]["schemas"], ["public"])
+        self.assertNotIn(SENHA_DO_LEITOR, texto)
+        self.assertIn("lead3-B", self.pedir("/perguntar", {"pergunta": "leads?"}, cookie)[1])
 
     def test_mudar_o_acesso_vale_na_hora_e_recomeca_a_conversa(self):
         gestora, zelador = self.entrar(ANA), self.entrar(CIDA)

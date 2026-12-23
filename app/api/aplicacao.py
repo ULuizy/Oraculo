@@ -12,8 +12,9 @@ from starlette.exceptions import HTTPException
 
 from app import config
 from app.api.protecao import Protecao, erro
-from app.api.rotas import administracao, conta, conversa, empresa, ia
-from app.nucleo import banco, usuarios
+from app.api.rotas import administracao, banco, conta, conversa, empresa, ia
+from app.nucleo import usuarios
+from app.nucleo.conectores import ErroBanco, ErroDeConexao, ErroDeConsulta
 
 # o registro do Windows pode dizer que .js e texto comum, e o navegador recusaria
 mimetypes.add_type("text/javascript", ".js")
@@ -37,6 +38,12 @@ def _sem_banco(_, falha):
     return erro(HTTPStatus.SERVICE_UNAVAILABLE, "O Oráculo está sem o banco agora.")
 
 
+def _banco_da_empresa_falhou(_, falha):
+    """A mensagem de conexao ja vem pronta; a da consulta e do banco, e so diz que nao deu."""
+    pronta = isinstance(falha, ErroDeConexao)
+    return erro(HTTPStatus.BAD_REQUEST, str(falha) if pronta else "O banco da empresa não respondeu como devia. Tente de novo.")
+
+
 def _pagina():
     return FileResponse(config.PASTA_DA_TELA / "index.html")
 
@@ -48,8 +55,10 @@ def criar():
     aplicacao.add_exception_handler(HTTPException, _erro_http)
     aplicacao.add_exception_handler(RequestValidationError, _pedido_mal_formado)
     aplicacao.add_exception_handler(usuarios.ContaRecusada, _conta_recusada)
-    aplicacao.add_exception_handler(banco.ErroBanco, _sem_banco)
-    for assunto in (conta, conversa, ia, administracao, empresa):
+    aplicacao.add_exception_handler(ErroBanco, _sem_banco)
+    aplicacao.add_exception_handler(ErroDeConexao, _banco_da_empresa_falhou)
+    aplicacao.add_exception_handler(ErroDeConsulta, _banco_da_empresa_falhou)
+    for assunto in (conta, conversa, ia, administracao, empresa, banco):
         aplicacao.include_router(assunto.rotas, prefix="/api")
     # so a pagina e a pasta "assets" sao entregues: nenhum outro arquivo do PC e alcancavel
     for caminho in ("/", "/admin", "/empresa"):  # a pagina e publica; os dados, so com login

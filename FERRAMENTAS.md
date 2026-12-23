@@ -6,13 +6,18 @@
 | Python | 3.14.6 | linguagem do projeto | instalado no Windows (já existia) | PSF |
 | Ollama | 0.40.25 | roda o modelo de IA | `%LOCALAPPDATA%\Programs\Ollama` | MIT |
 | Node.js | 24.17.0 | montar a tela web (não é usado depois de montada) | instalado no Windows (já existia) | MIT |
-| PostgreSQL (portátil, EDB) | 15.20 | banco de dados | `E:\llm\postgres` | PostgreSQL License |
+| PostgreSQL (portátil, EDB) | 15.20 | o banco do próprio Oráculo | `E:\llm\postgres` | PostgreSQL License |
 
 ## Bibliotecas Python (em `E:\llm\.venv`, listadas no `requirements.txt`)
 | Biblioteca | Versão | Para quê | Licença |
 |---|---|---|---|
 | psycopg | 3.3.10 | o Python conversar com o PostgreSQL | LGPL 3.0 |
 | psycopg-binary | 3.3.10 | partes compiladas do psycopg | LGPL 3.0 |
+| PyMySQL | 1.2.4 | conversar com MySQL e MariaDB | MIT |
+| python-tds | 1.17.1 | conversar com SQL Server | MIT |
+| pyOpenSSL | 26.5.1 | o SSL do python-tds | Apache 2.0 |
+| certifi | 2026.11.20 | a lista de quem pode assinar certificados na internet | MPL 2.0 |
+| cryptography | 51.0.1 | o cofre das senhas dos bancos (traz cffi e pycparser) | Apache 2.0 ou BSD |
 | prompt_toolkit | 3.0.53 | a caixa de texto e a barra de situação | BSD |
 | wcwidth | 0.9.6 | largura dos caracteres (vem com o prompt_toolkit) | MIT |
 | tzdata | 2026.6 | fusos horários (vem junto com o psycopg) | Apache 2.0 |
@@ -38,10 +43,10 @@ Da biblioteca padrão do Python (sem instalar): `json`, `urllib`, `http.client`,
 ## Dados (em `E:\llm\dados`, não compartilhar)
 | Item | O que é |
 |---|---|
-| `dump_homologacao.sql.gz` | cópia original do banco de homologação |
-| `pg/` | os bancos do PostgreSQL: `homologacao` (real), `oraculo` (memória) e `loja` (exemplo) |
-| `acesso_do_chat.txt` | tabelas e colunas que o chat **não** pode ler |
-| `pg.log`, `restauracao.log` | registros do PostgreSQL |
+| `pg/` | os bancos do PostgreSQL: `oraculo` (contas, memórias e conexões) |
+| `oraculo_antes_*.sql` | cópias do banco `oraculo` antes de cada mudança |
+| `certificados/` | os certificados que as empresas enviaram |
+| `pg.log` | registro do PostgreSQL |
 
 As senhas geradas ficam em `E:\llm\.env`.
 
@@ -62,6 +67,9 @@ mês). Usado pela biblioteca padrão, sem instalar nada. Chave em `E:\llm\.env`.
 
 [AwesomeAPI](https://docs.awesomeapi.com.br): cotação ao vivo de dólar, euro, libra e bitcoin,
 sem chave.
+
+O IP do Oráculo é perguntado a `checkip.amazonaws.com`, só quando a empresa clica em "Mostrar o IP" e
+não há `IP_DO_ORACULO` no `.env`. Nenhum dado vai junto.
 
 ## Mudanças no Windows
 - Ollama instalado; o início automático junto com o Windows foi desativado.

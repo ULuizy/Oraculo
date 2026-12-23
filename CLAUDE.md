@@ -13,8 +13,8 @@ banco sempre que a pergunta pedir dados da empresa**.
 **Objetivo do produto (dito pelo usuário em 22/12/2026: "nunca esqueça disso"):** empresas conectam o
 próprio banco de dados de forma fácil, escolhem IA local ou na nuvem (como o GPT) e consultam seus
 dados conversando. Toda decisão deve aproximar disso. **Os 4 objetivos e
-o andamento de cada um estão em `app/OBJETIVOS.md`: leia antes de mudar algo grande e atualize o status.** Ainda faltam: tela para conectar um banco (hoje
-é por comando, `empresas.bat`, e só PostgreSQL), IA na nuvem (hoje só Ollama) e a camada semântica por empresa.
+o andamento de cada um estão em `app/OBJETIVOS.md`: leia antes de mudar algo grande e atualize o status.** Ainda faltam: IA na nuvem
+(**próxima tarefa**; hoje só Ollama; terá as duas opções) e a camada semântica por empresa.
 Fase atual: protótipo no PC, no terminal e na web (FastAPI + Vue 3). Depois: servidor na nuvem.
 
 ## Como me ajudar
@@ -36,20 +36,22 @@ Fase atual: protótipo no PC, no terminal e na web (FastAPI + Vue 3). Depois: se
 ## Estrutura
 ```
 app/config.py
-app/nucleo/    chat.py (fluxo), decisao.py (o que consultar), modelo.py (LLM), banco.py, internet.py, memoria.py, armazem.py,
+app/nucleo/    chat.py (fluxo), decisao.py (o que consultar), modelo.py (LLM), banco.py (o Acesso de cada pessoa),
+               conectores/ (um arquivo por tipo de banco; rede.py: endereço e SSL), conexoes.py, cofre.py, internet.py, memoria.py, armazem.py,
                usuarios.py (login), contas.py (/usuario), permissoes.py, administracao.py, servicos.py,
                atendimento.py (porta única para o chat), empresas.py, gestao.py (o que o gestor faz),
                validador.py, filtros.py
 app/terminal/  conversa.py (laço e comandos), janela.py, tela.py, monitor.py, area_de_transferencia.py
-app/api/       aplicacao.py (monta o FastAPI), rotas/ (conta, conversa, ia, administracao, empresa), sessoes.py,
+app/api/       aplicacao.py (monta o FastAPI), rotas/ (conta, conversa, ia, administracao, empresa, banco), sessoes.py,
                esquemas.py (Pydantic), transmissao.py (resposta aos poucos), protecao.py (CSP, limites)
                nucleo não importa terminal nem api
 oraculo/   ALMA.md (personalidade; ALMA_PADRAO.md é o modelo das empresas novas), BANCO.md (o que são as tabelas que o modelo confunde),
            MEMORIA.md (anotações à mão; pessoal, fora do repositório)
-scripts/   instalar.py, preparar_banco.py (cluster, dump, permissões),
-           preparar_memoria.py (banco "oraculo"), criar_banco.py ("loja"), usuarios.py, empresas.py
-testes/    test_fluxo.py, test_api.py, test_seguranca.py, test_empresas.py, avaliar_modelo.py
-dados/     dump, cluster pg/, acesso_do_chat.txt   (sensível)
+scripts/   instalar.py, preparar_banco.py (cluster e segredos do .env),
+           preparar_memoria.py (banco "oraculo"), usuarios.py, empresas.py
+testes/    test_fluxo.py, test_api.py, test_seguranca.py, test_empresas.py, test_rede.py,
+           postgres_temporario.py (cluster com SSL só dos testes), avaliar_modelo.py
+dados/     cluster pg/, cópias, certificados/   (sensível)
 postgres/  PostgreSQL 15.20 portátil        .venv/  bibliotecas
 instalar.bat, iniciar.bat, parar.bat, web.bat, usuarios.bat, empresas.bat, requirements.txt
 E:\Frontend Oraculo\  tela web em Vue 3 + Vite, outro repositório: src/paginas, src/componentes (admin/),
@@ -59,7 +61,7 @@ E:\Frontend Oraculo\  tela web em Vue 3 + Vite, outro repositório: src/paginas,
 ## Comandos (em `E:\llm`; sempre o Python da `.venv`)
 - `iniciar.bat` / `parar.bat`
 - `instalar.bat` (idempotente): `.venv`, bibliotecas, modelo, banco e o comando `oraculo`.
-  Python, Ollama, PostgreSQL portátil e dump são postos à mão. Testado neste PC e numa pasta
+  Python, Ollama e PostgreSQL portátil são postos à mão. Testado neste PC e numa pasta
   vazia (até apontar o que falta); **não testado num PC novo de verdade**
 - `oraculo` (de qualquer pasta): atalho em `%LOCALAPPDATA%\Microsoft\WindowsApps\oraculo.cmd`,
   criado pelo instalador, que chama o `iniciar.bat`
@@ -67,7 +69,6 @@ E:\Frontend Oraculo\  tela web em Vue 3 + Vite, outro repositório: src/paginas,
 - Em `E:\Frontend Oraculo`: `npm run build` (**obrigatório depois de mudar a tela**), `npm run dev`, `npm test`
 - `.venv\Scripts\python -m unittest`
 - `.venv\Scripts\python -m testes.avaliar_modelo [modelo]`
-- `.venv\Scripts\python -m scripts.preparar_banco` (idempotente; refaz permissões)
 - `.venv\Scripts\python -m scripts.preparar_memoria` (idempotente; nada é apagado)
 
 ## Como o chat funciona
@@ -78,6 +79,7 @@ E:\Frontend Oraculo\  tela web em Vue 3 + Vite, outro repositório: src/paginas,
    (`modelo.escolher_ferramentas`). A decisão **não** lê a lista de tabelas. As ferramentas não têm
    argumentos de propósito: SQL e texto da busca são escritos em etapas próprias.
 1. No banco: o modelo vê os nomes das tabelas e o `oraculo/BANCO.md` e escolhe até 5, ou nenhuma.
+   A lista vai agrupada por schema, e toda tabela se chama "schema.tabela".
 2. Recebe colunas, chaves estrangeiras e índices delas, das referenciadas e das que ligam
    duas delas, e escreve até 5 consultas (uma por informação pedida).
 3. O programa executa uma a uma (um comando por vez é trava de segurança); com erro, pede
@@ -190,22 +192,35 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
   simultâneas furarem o limite de 5.
 
 ## Empresas (objetivo 3, feito em 23/12/2026)
+- **O banco é conectado pela própria empresa, na tela** (pedido do usuário, 23/12/2026; `conexoes.py`, tabela
+  `conexoes`, um por empresa). `homologacao`, `loja` e `chat_leitura` saíram do código a pedido dele: **só se usa
+  banco conectado manualmente**. Os dois bancos e o dump foram
+  apagados em 23/12/2026, a pedido dele. O
+  superusuário não conecta por ninguém.
+- **SSL obrigatório, sem opção de desligar** (pedido do usuário): `verify-full` ou igual nos três tipos. `rede.py`
+  recusa endereço interno e entrega o IP já conferido ao conector (o DNS não é consultado de novo).
+- Tipo novo de banco: um arquivo em `conectores/`, com o dialeto do sqlglot, e entra em `TIPOS`. O usuário do banco que
+  escreve é recusado (`poderes`). O SQL Server não tem sessão somente leitura.
+- Senha no cofre (AES-GCM, `CHAVE_DO_COFRE` no `.env`), presa à empresa. Senha em branco no formulário só vale para o mesmo
+  servidor e usuário. Outro banco: `conectar_banco` zera filtros e `ve_tudo` dos funcionários.
+- Sem banco, a decisão nem oferece `consultar_banco` e a conversa segue normal (pedido do usuário).
 - Uma pergunta só chega ao chat por `atendimento.responder`: pega o `banco.Acesso` de quem fala
   (`empresas.acesso()`) e só então chama `chat.responder`. Sem acesso
-  definido, `banco.acesso_atual` levanta erro: **falha fechado, nunca abre o banco da casa**.
-- Caminho do SQL: `validador.validar` (sqlglot; lista do que pode, não do que não pode) ->
-  `validador.cobrir` (troca cada tabela pelo SELECT de `filtros.fontes`) -> sessão somente leitura.
-  O que roda é o SQL **refeito** pelo sqlglot, nunca o texto original. Função nova precisa entrar em
-  `FUNCOES_LIBERADAS`. O `OFFSET 0` do filtro é de propósito: impede que mensagem de erro mostre valor
-  de linha escondida.
+  definido, `banco.acesso_atual` levanta erro: **falha fechado**.
+- Caminho do SQL: `validador.preparar` (sqlglot; lista do que pode, não do que não pode) troca cada tabela pela fonte
+  de `filtros.fontes` (também o `information_schema`) e renomeia todo WITH; depois, sessão somente leitura.
+  O que roda é o SQL **refeito** pelo sqlglot, nunca o texto original. Função nova entra em
+  `funcoes` do conector. O `OFFSET 0`/`LIMIT`/`TOP` do filtro (`cercar`) é de propósito: impede que mensagem de erro
+  mostre valor de linha escondida.
+- A estrutura do banco fica guardada 10 min (`banco._estruturas`), por número de conexão.
 - **Filtros são de cada funcionário** (pedido do usuário, 23/12/2026): nome, valores e regras ficam em
-  `filtros_da_pessoa` e se editam na ficha dele. `regras_de_filtro` só guarda o filtro fixo de empresas que dividem um
-  banco.
+  `filtros_da_pessoa` e se editam na ficha dele. Empresas que dividem um banco (`regras_de_filtro`) deixaram de existir; a
+  tabela ficou no banco real, sem uso.
 - Filtro: regra por tabela/coluna (`*` = todas; coluna vazia = livre); sem regra segue as chaves
   estrangeiras; sem caminho, bloqueia. Conta nova não vê nada até o gestor liberar (`ve_tudo` ou filtro).
-- A primeira empresa (id 1, `empresas.DA_CASA`) é o banco e os textos que já existiam. Nas outras,
-  `ALMA.md`/`BANCO.md`/`MEMORIA.md` ficam em `oraculo/empresas/ID/` (fora do git) e as colunas de senha são
-  escondidas pelo programa (`Acesso.cobrir`), porque o banco delas não foi preparado por nós.
+- A primeira empresa (id 1, `empresas.DA_CASA`) é a dos textos que já existiam e a do terminal. Nas outras,
+  `ALMA.md`/`BANCO.md`/`MEMORIA.md` ficam em `oraculo/empresas/ID/` (fora do git). As colunas de senha são
+  escondidas pelo programa em todos os bancos (`banco.ler_estrutura`).
 - O gestor escreve só por funções `SECURITY DEFINER` de `preparar_memoria.py`, que conferem no banco
   se ele é gestor e se a conta é da empresa dele. Elas nunca dão o papel de administrador.
 - **Papéis (ditos pelo usuário em 23/12/2026):** o administrador é só o superusuário do sistema geral. O
@@ -214,8 +229,7 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
   No código, "gestor" ainda é o nome de quem gere (`SessaoDoGestor`, `empresa_do_gestor`); na tela, nunca.
 - Conta nova no PC exige o nome da empresa, e nome novo cadastra uma empresa **sem banco**: nunca escolher
   a empresa 1 por padrão, a conta nova mandaria nos dados do usuário. Sem banco, `Acesso.bloqueio` explica à
-  pessoa e `Acesso.conectar` recusa (o padrão de `banco.conectar` é o banco da casa). Conectar depois:
-  `empresas.bat conectar`.
+  pessoa e `Acesso.sessao` recusa.
 - Contas só nascem pela função `criar_conta`; o app perdeu o INSERT em `usuarios` e o UPDATE em `convites`.
 - Senha gerada pelo gestor é provisória (`usuarios.senha_provisoria`): `SessaoAtual` recusa tudo até a
   pessoa criar a dela; só `/api/senha` usa `SessaoDeQuemEntrou`. A pessoa vê quem
@@ -225,9 +239,9 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
   `auditoria` antiga ficou, sem uso e sem acesso do app: só apagar se ele pedir.
 - Mudou o acesso: `sessoes.recomecar_conversas_de` esvazia o histórico, que tinha dados antigos.
 - Migração feita no banco real em 23/12/2026; cópia de antes em `dados/oraculo_antes_das_empresas_*.sql`.
-- Testes: 172 no servidor (32 em `test_empresas.py`, que tentam vazar e escrever) e 8 na tela; página
-  percorrida no Chrome com modelo de mentira (computador e 360 px). **Não testado:** modelo real com
-  filtros, banco de outra máquina, celular de verdade.
+- Testes (23/12/2026): 181 no servidor e 10 na tela, num PostgreSQL temporário com SSL; a aba Banco de dados foi
+  percorrida no Chrome com modelo de mentira (computador e 360 px). **Não testado:** MySQL, MariaDB e SQL Server de verdade
+  (só a recusa sem SSL, o validador e a forma do SQL), provedor na internet, modelo real com schemas, celular de verdade.
 
 ## Internet (`app/internet.py`)
 - Com `/web pergunta`, ou quando a LLM pede (`decisao.py`), também junto com o banco. O texto da busca
@@ -311,23 +325,18 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
 - **Administrador**: hoje, só a conta do e-mail do usuário (as antigas `luiz` e `luizh` foram
   unidas), usada na web e no terminal. Papéis na tabela `papeis`; o app só lê. Ferramentas e
   papéis em `app/permissoes.py` (o administrador recebe também as futuras).
-- O chat entra como `chat_leitura`: SELECT por coluna, somente leitura, limite de 15 s.
-- Tabelas (pedido do usuário em 21/12/2026): **todas liberadas, em qualquer banco**, menos as de
-  `tabelas_bloqueadas.txt`. O arquivo tem, comentadas, as que eram bloqueadas antes. Colunas
-  sensíveis continuam bloqueadas em `scripts/preparar_banco.py`. Depois de mudar, ou de criar
-  tabelas, rodar o script e os testes. Texto livre de tabelas de log e configuração pode conter
-  segredo e agora é legível por quem usa o chat.
-- `chat_leitura` não lê a memória, e `oraculo_app` não lê os dados da empresa.
-- A permissão é por coluna, então `SELECT *` era recusado. Só quando o banco recusa,
-  `banco.consultar` troca `apelido.*` pelas colunas liberadas (mantém índices e `GROUP BY` pela
-  chave); para `*` sem nome, usa uma CTE `NOT MATERIALIZED` por tabela. `*` omite as bloqueadas.
-- Toda consulta é envolvida em `SELECT * FROM (...) LIMIT 51`: o banco para cedo e só essas
-  linhas são transmitidas.
+- O chat só lê: validador, sessão de leitura (15 s por consulta) e usuário do banco sem escrita.
+- Tabelas: todas as dos schemas escolhidos que o usuário do banco lê; colunas sensíveis ficam escondidas
+  (`banco.COLUNAS_BLOQUEADAS`). Texto livre de tabelas de log e configuração pode conter
+  segredo e é legível por quem usa o chat.
+- `oraculo_app` não lê dado de empresa: lê a conexão dela, com a senha cifrada.
+- `*` traz só as colunas liberadas, porque a tabela já foi trocada pela fonte.
+- O conector lê no máximo 51 linhas e para.
 - Senhas só no `.env`. `.env` e `dados/` nunca vão para repositório.
 - **Não exibir linhas do banco real nem do dump** ao investigar; só estrutura.
 - Dados separados por empresa e por pessoa: ver "Empresas". Quem tem `ve_tudo` vê tudo da empresa.
 
-## Situação atual (21/12/2026)
+## Situação até 22/12/2026 (medidas feitas no banco `homologacao`, que não é mais usado)
 - Dump restaurado (PostgreSQL 15, sem erros): na época, 190 tabelas liberadas, 50 bloqueadas.
 - Testes de código e de travas passam.
 - O usuário rodou o chat com o modelo real e achou lento. **Qualidade da escolha de tabelas
@@ -380,7 +389,7 @@ mais depois do resultado; se pesar, é o primeiro lugar para cortar. `avaliar_mo
 1. Testar o chat com o modelo real; anotar perguntas que o usuário quer que funcionem.
 2. Rodar `testes.avaliar_modelo` com o `gemma4:12b` e o `qwen3:8b`.
 3. Descrever no `oraculo/BANCO.md` as tabelas que o modelo confundir.
-4. Testar o chat web pelo túnel. 5. Camada semântica por empresa, IA na nuvem e tela para conectar o banco.
+4. Testar o chat web pelo túnel. 5. **IA na nuvem (GPT e Claude) junto com a local: a próxima tarefa.** 6. Testar MySQL e SQL Server de verdade. 7. Camada semântica por empresa.
 
 ## Sobre este PC
 - O processador registra erro de hardware (WHEA 18) e o PC reinicia sozinho.

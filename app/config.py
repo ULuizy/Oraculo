@@ -9,7 +9,6 @@ PG_CLUSTER = RAIZ / "dados" / "pg"  # onde o PostgreSQL guarda os dados
 PG_PORTA = 5432
 # nunca "localhost": o Windows tenta antes o IPv6, onde o Ollama nao escuta, e perde 2 s por chamada
 ESTE_PC = "127.0.0.1"
-USUARIO_LEITURA = "chat_leitura"
 # False = modo quieto: aparecem so o SQL, os avisos e a resposta
 MOSTRAR_PASSOS = False
 # chat pela web: a tela (Vue) fica em outro repositorio, ao lado deste; "dist" e a versao montada

@@ -12,7 +12,7 @@ import psycopg
 
 from app import config
 from app.nucleo import modelo, servicos
-from scripts import preparar_banco, preparar_memoria
+from scripts import preparar_memoria
 
 OLLAMA = servicos.APLICATIVO_OLLAMA.with_name("ollama.exe")
 ATALHO = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft/WindowsApps/oraculo.cmd"
@@ -24,7 +24,6 @@ def listar_faltas():
         (OLLAMA, "instale o Ollama: https://ollama.com/download"),
         (config.PG_BIN / "pg_ctl.exe",
          f"extraia o PostgreSQL 15 portátil (zip da EDB) em {config.PG_BIN.parent}"),
-        (preparar_banco.DUMP, f"copie o dump do banco para {preparar_banco.DUMP}"),
     )
     return [como_resolver for arquivo, como_resolver in exigidos if not arquivo.exists()]
 
@@ -67,7 +66,6 @@ def main():
                          + "\nDepois rode o instalar.bat de novo.")
     try:
         baixar_modelo()
-        preparar_banco.main()
         preparar_memoria.main()
         criar_atalho()  # antes da tela: o terminal funciona mesmo se ela falhar
         montar_tela()

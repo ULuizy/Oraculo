@@ -1,6 +1,8 @@
 """O que a tela pode mandar. Pedido fora destes formatos e recusado antes de chegar as rotas."""
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+from app.nucleo.conexoes import Pedido
 
 
 class Entrada(BaseModel):
@@ -65,3 +67,20 @@ class Alcance(BaseModel):
 class MudancaDeAcesso(Conta):
     ve_tudo: bool
     filtros: list[FiltroDaPessoa] = []
+
+
+class BancoParaTestar(BaseModel):
+    tipo: str
+    host: str
+    porta: int
+    banco: str = ""
+    usuario: str
+    senha: str = Field("", repr=False)  # vazia: a que ja esta guardada
+    certificado: str = ""
+
+    def pedido(self):
+        return Pedido(**self.model_dump(include=set(Pedido._fields)))
+
+
+class BancoParaConectar(BancoParaTestar):
+    schemas: list[str]

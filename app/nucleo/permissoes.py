@@ -28,7 +28,7 @@ EDITAR_IA = Ferramenta(
     "ver e mudar a alma e a memória de qualquer usuário, pela página da tela", na_web=True
 )
 GERIR_EMPRESA = Ferramenta(
-    "cuidar das contas dos funcionários da própria empresa (criar, mudar nome, e-mail e senha, desativar, apagar, definir o que cada pessoa vê), "
+    "cuidar das contas dos funcionários da própria empresa (criar, mudar nome, e-mail e senha, desativar, apagar, definir o que cada pessoa vê) e conectar o banco de dados dela, "
     "pela página Empresa", na_web=True
 )
 FERRAMENTAS = (MUDAR_USUARIOS, EDITAR_IA, GERIR_EMPRESA)

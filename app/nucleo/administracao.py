@@ -9,7 +9,6 @@ from app.nucleo import armazem
 
 SO_NO_PC = (
     ("Convidar uma empresa (cria a conta Empresa)", "usuarios.bat convite NOME_DA_EMPRESA"),
-    ("Conectar o banco de uma empresa", "empresas.bat conectar"),
     ("Dar o papel Empresa a uma conta", "usuarios.bat permitir empresa EMAIL"),
     ("Desativar uma conta (nada é apagado)", "usuarios.bat remover EMAIL"),
     ("Criar um superusuário (pede o código)", "usuarios.bat superusuario EMAIL"),

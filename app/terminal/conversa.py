@@ -104,7 +104,7 @@ def main():
     historico = []
 
     def preparar():
-        mostrar_abertura(banco.NOME_BANCO)
+        mostrar_abertura()
         ligar_servicos()
         mostrar(permissoes.descricao)
         cumprimentar(historico)

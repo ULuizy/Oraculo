@@ -6,7 +6,7 @@ pagina Empresa da tela.
 usuarios.bat convite EMPRESA          gera um codigo para a empresa criar a conta dela na tela
 usuarios.bat criar EMAIL EMPRESA      cria a conta da empresa e mostra a senha UMA vez
 usuarios.bat criar EMAIL              conta que ja existe: gera outra senha
-      EMPRESA e o nome dela. Se ainda nao existe, e cadastrada, sem banco (empresas.bat conectar).
+      EMPRESA e o nome dela. Se ainda nao existe, e cadastrada, sem banco: ela conecta o dela na tela.
 
 usuarios.bat codigo                   cria o codigo do superusuario, ou troca (pede o atual)
 usuarios.bat superusuario EMAIL       cria um superusuario, ou promove a conta (pede o codigo)
@@ -212,7 +212,8 @@ def listar_papeis():
 def _dizer_empresa(nome):
     """Mostra em que empresa a conta manda: um nome digitado errado cria outra."""
     (nome, conectada, contas), = _executar(
-        "SELECT nome, banco IS NOT NULL, (SELECT count(*) FROM usuarios u WHERE u.empresa_id = e.id) "
+        "SELECT nome, EXISTS (SELECT 1 FROM conexoes c WHERE c.empresa_id = e.id AND c.desconectada_em IS NULL), ("
+        "SELECT count(*) FROM usuarios u WHERE u.empresa_id = e.id) "
         "FROM empresas e WHERE id = %s", (numero_da_empresa(nome),))
     print(f"Empresa: {nome} ({contas} conta(s), {'com' if conectada else 'ainda sem'} banco conectado)")
 

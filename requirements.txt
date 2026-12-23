@@ -5,6 +5,15 @@
 psycopg==3.3.10
 psycopg-binary==3.3.10
 tzdata==2026.6
+PyMySQL==1.2.4
+python-tds==1.17.1
+
+# conexao cifrada com os bancos das empresas e o cofre das senhas deles
+cryptography==51.0.1
+certifi==2026.11.20
+pyOpenSSL==26.5.1
+cffi==2.1.1
+pycparser==3.12
 
 # le o SQL que a IA escreve, para o validador e os filtros (sem outras dependencias)
 sqlglot==30.41.0

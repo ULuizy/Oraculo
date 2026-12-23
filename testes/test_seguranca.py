@@ -1,21 +1,20 @@
-"""Confere, no PostgreSQL de verdade, que o chat so le o que pode.
-
-Precisa do PostgreSQL ligado e do banco "loja"; sem isso, os testes sao pulados.
-"""
+"""Confere, num PostgreSQL temporario, as travas do banco do proprio Oraculo."""
 
 import contextlib
 import getpass
 import io
-import tempfile
 import unittest
-from pathlib import Path
 from unittest import mock
+
+import psycopg
 
 from app.nucleo import administracao, armazem, banco, empresas, usuarios
 from scripts import preparar_banco, preparar_memoria
 from scripts import usuarios as cadastro
+from testes import postgres_temporario
 
 BANCO_DE_TESTE = "oraculo_teste"
+LEITOR_DO_CHAT = (BANCO_DE_TESTE, postgres_temporario.LEITOR, postgres_temporario.VARIAVEL)
 
 
 def criar_conta(nome, empresa=1):
@@ -26,106 +25,12 @@ def criar_conta(nome, empresa=1):
     return senha
 
 
-class TestaSeguranca(unittest.TestCase):
-    def setUp(self):
-        troca = mock.patch.object(banco, "NOME_BANCO", "loja")
-        troca.start()
-        self.addCleanup(troca.stop)
-        acesso = mock.patch.object(banco, "acesso_atual", lambda: banco.Acesso(banco.NOME_BANCO))
-        acesso.start()
-        self.addCleanup(acesso.stop)
-        try:
-            banco.listar_tabelas()
-        except banco.ErroBanco:
-            self.skipTest("PostgreSQL desligado")
-
-    def test_le(self):
-        self.assertEqual(banco.consultar("SELECT count(*) FROM produtos")[1], [(5,)])
-
-    def test_nao_altera_nem_roda_dois_comandos(self):
-        for sql in (
-            "DELETE FROM vendas",
-            "DROP TABLE produtos",
-            "SET statement_timeout = 0; SELECT 1",
-        ):
-            with self.subTest(sql=sql), self.assertRaises(banco.ERRO_DE_CONSULTA):
-                banco.consultar(sql)
-            # a trava tem de ser do PostgreSQL, nao so da forma como o chat executa
-            with self.subTest(direto=sql), self.assertRaises(banco.ERRO_DE_CONSULTA):
-                with banco.conectar() as conexao:
-                    conexao.execute(sql, prepare=True)
-
-    def test_nem_o_chat_nem_um_usuario_de_alteracao_mexem_nos_dados_da_empresa(self):
-        with preparar_banco.conectar_admin("postgres") as conexao:
-            self.assertIsNone(conexao.execute(
-                "SELECT 1 FROM pg_roles WHERE rolname = 'chat_admin'").fetchone())
-        for sql in ("UPDATE produtos SET preco = 1", "INSERT INTO produtos (id) VALUES (99)",
-                    "CREATE TABLE outra (a int)"):
-            with self.subTest(sql=sql), self.assertRaises(banco.ERRO_DE_CONSULTA):
-                banco.consultar(sql)
-
-    def test_traz_no_maximo_o_limite_e_avisa(self):
-        colunas, linhas, cortado = banco.consultar(
-            "SELECT n, n FROM generate_series(1, 1000) AS n;  -- muitas linhas")
-        self.assertEqual((len(colunas), len(linhas), cortado), (2, banco.MAXIMO_DE_LINHAS, True))
-
-    def test_conta_as_tabelas_pelo_catalogo(self):
-        with mock.patch.object(banco, "NOME_BANCO", "homologacao"):
-            self.assertIn("information_schema", banco.descrever_tabelas([banco.CATALOGO]))
-            contagem = banco.consultar(
-                "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'"
-            )[1][0][0]
-            self.assertEqual(contagem, len(banco.listar_tabelas()))
-
-    def test_so_fica_de_fora_o_que_esta_na_lista_de_bloqueadas(self):
-        self.addCleanup(preparar_banco.liberar_leitura, "loja")  # roda por ultimo
-        with tempfile.TemporaryDirectory() as pasta:
-            lista = Path(pasta) / "lista.txt"
-            lista.write_text("# titulo\n\n# produtos\n vendas  # nota\n", encoding="utf-8-sig")
-            with mock.patch.object(preparar_banco, "BLOQUEADAS", lista):
-                self.assertEqual(preparar_banco.ler_bloqueadas(), {"vendas"})
-                preparar_banco.liberar_leitura("loja")
-        self.assertEqual(banco.listar_tabelas(), ["produtos"])
-        with self.assertRaises(banco.ERRO_DE_CONSULTA):
-            banco.consultar("SELECT count(*) FROM vendas")
-
-    def test_asterisco_traz_so_as_colunas_liberadas(self):
-        with mock.patch.object(banco, "NOME_BANCO", "homologacao"):
-            if "accounts_usuario" not in banco.listar_tabelas():
-                self.skipTest("accounts_usuario está fora da lista de tabelas")
-            for sql in (  # LIMIT 0: so os nomes das colunas, sem ler nenhuma linha
-                "SELECT * FROM accounts_usuario LIMIT 0",
-                "SELECT u.* FROM public.accounts_usuario u LIMIT 0",
-                "SELECT u.*, count(*) FROM accounts_usuario AS u GROUP BY u.id LIMIT 0",
-                "WITH x AS (SELECT * FROM accounts_usuario) SELECT x.* FROM x LIMIT 0",
-            ):
-                with self.subTest(sql=sql):
-                    colunas = banco.consultar(sql)[0]
-                    self.assertIn("email", colunas)
-                    self.assertNotIn("password", colunas)
-
-    def test_nao_le_senhas_nem_tokens_do_banco_real(self):
-        with mock.patch.object(banco, "NOME_BANCO", "homologacao"):
-            for sql in (
-                "SELECT password FROM accounts_usuario LIMIT 1",
-                "SELECT *, password FROM accounts_usuario LIMIT 1",
-                "SELECT u.password FROM public.accounts_usuario u LIMIT 1",
-                "SELECT key FROM authtoken_token LIMIT 1",
-                "SELECT api_key FROM chatbot_chatconfigcliente LIMIT 1",
-            ):
-                with self.subTest(sql=sql), self.assertRaises(banco.ERRO_DE_CONSULTA):
-                    banco.consultar(sql)
-
-
 class TestaMemoriaNoBanco(unittest.TestCase):
     """Cria um banco so para o teste e o remove no fim."""
 
     @classmethod
     def setUpClass(cls):
-        try:
-            banco.conectar("postgres").close()
-        except banco.ErroBanco:
-            raise unittest.SkipTest("PostgreSQL desligado")
+        postgres_temporario.usar(cls)
         with contextlib.redirect_stdout(io.StringIO()):
             preparar_memoria.main(BANCO_DE_TESTE)
         cls.addClassCleanup(cls._remover)
@@ -154,10 +59,10 @@ class TestaMemoriaNoBanco(unittest.TestCase):
         for conexao, sql in (
             (app, "DELETE FROM lembrancas"),
             (app, "UPDATE lembrancas SET texto = 'x'"),
-            ((BANCO_DE_TESTE,), "SELECT * FROM lembrancas"),
+            (LEITOR_DO_CHAT, "SELECT * FROM lembrancas"),
         ):
-            with self.subTest(sql=sql), self.assertRaises(banco.ERRO_DE_CONSULTA):
-                with banco.conectar(*conexao) as aberta:
+            with self.subTest(sql=sql), self.assertRaises(psycopg.Error):
+                with armazem.conectar(*conexao) as aberta:
                     aberta.execute(sql)
 
     def test_reaproveita_a_conexao_e_se_recupera_se_o_banco_reiniciar(self):
@@ -197,7 +102,7 @@ class TestaMemoriaNoBanco(unittest.TestCase):
                 ("empresas", "lower(nome) = 'x'"), ("convites", "codigo_hash = 'x'"), ("convites", "usado_por = 'x'"),
                 ("convites", "empresa_id = 1 AND expira_em > now()"), ("convites", "true ORDER BY expira_em DESC LIMIT 50"),
                 ("filtros_da_pessoa", "usuario = 'x'"), ("filtros_da_pessoa", "usuario = 'x' AND removido_em IS NULL"),
-                ("regras_de_filtro", "empresa_id = 1 AND nome = 'x' AND removida_em IS NULL"),
+                ("conexoes", "empresa_id = 1 AND desconectada_em IS NULL"), ("conexoes", "empresa_id = 1 ORDER BY id DESC LIMIT 1"),
             ):
                 plano = str(conexao.execute(f"EXPLAIN SELECT * FROM {tabela} WHERE {busca}").fetchall())
                 with self.subTest(tabela=tabela, busca=busca):
@@ -240,8 +145,8 @@ class TestaMemoriaNoBanco(unittest.TestCase):
             with self.subTest(vazio=len(vazio)), self.assertRaises(usuarios.ContaRecusada):
                 usuarios.mudar_apelido("gabi@exemplo.com", vazio)
         for sql in ("UPDATE usuarios SET nome = 'outro'", "UPDATE usuarios SET usuario_windows = 'x'"):
-            with self.subTest(sql=sql), self.assertRaises(banco.ERRO_DE_CONSULTA):
-                with banco.conectar(BANCO_DE_TESTE, armazem.USUARIO, armazem.SENHA) as aberta:
+            with self.subTest(sql=sql), self.assertRaises(psycopg.Error):
+                with armazem.conectar(BANCO_DE_TESTE, armazem.USUARIO, armazem.SENHA) as aberta:
                     aberta.execute(sql)
 
     def test_unir_junta_conta_memoria_e_papeis(self):
@@ -329,11 +234,11 @@ class TestaMemoriaNoBanco(unittest.TestCase):
     def test_so_a_funcao_do_banco_renomeia_e_ela_nao_e_de_todos(self):
         for sql in ("UPDATE usuarios SET nome = 'x@y.com'", "UPDATE papeis SET papel = 'x'",
                     "UPDATE lembrancas SET usuario = 'x'"):
-            with self.subTest(sql=sql), self.assertRaises(banco.ERRO_DE_CONSULTA):
-                with banco.conectar(BANCO_DE_TESTE, armazem.USUARIO, armazem.SENHA) as aberta:
+            with self.subTest(sql=sql), self.assertRaises(psycopg.Error):
+                with armazem.conectar(BANCO_DE_TESTE, armazem.USUARIO, armazem.SENHA) as aberta:
                     aberta.execute(sql)
-        with self.assertRaises(banco.ERRO_DE_CONSULTA):  # o leitor do chat nem chama a funcao
-            with banco.conectar(BANCO_DE_TESTE) as aberta:
+        with self.assertRaises(psycopg.Error):  # o leitor do chat nem chama a funcao
+            with armazem.conectar(*LEITOR_DO_CHAT) as aberta:
                 aberta.execute("SELECT trocar_email('a', 'b')")
 
     def test_administrador_redefine_a_senha_de_outro(self):
@@ -394,8 +299,8 @@ class TestaMemoriaNoBanco(unittest.TestCase):
                          ["de rita@exemplo.com"])  # a outra conta fica inteira
         with self.assertRaises(usuarios.ContaRecusada):
             usuarios.apagar_conta("quim@exemplo.com")
-        with self.assertRaises(banco.ERRO_DE_CONSULTA):  # o leitor do chat nem chama a funcao
-            with banco.conectar(BANCO_DE_TESTE) as aberta:
+        with self.assertRaises(psycopg.Error):  # o leitor do chat nem chama a funcao
+            with armazem.conectar(*LEITOR_DO_CHAT) as aberta:
                 aberta.execute("SELECT apagar_conta('rita@exemplo.com')")
 
     def _no_prompt(self, *argumentos, codigo=""):
@@ -452,9 +357,9 @@ class TestaMemoriaNoBanco(unittest.TestCase):
             with self.subTest(email=email), armazem.como(email):
                 self.assertEqual((armazem.papeis(), empresas.atual().nome), (["empresa"], "Loja Nova"))
                 acesso = empresas.acesso()
-                self.assertEqual((acesso.colunas, acesso.bloqueio), ({}, empresas.SEM_BANCO))
-                for ler in (lambda: acesso.buscar("SELECT 1"), lambda: acesso.existentes, lambda: acesso.ligacoes):
-                    with self.assertRaisesRegex(banco.ErroBanco, "ainda não tem um banco"):  # nunca o da casa
+                self.assertEqual((acesso.tabelas, acesso.bloqueio, acesso.conectado), ({}, empresas.SEM_BANCO, False))
+                for ler in (lambda: banco.consultar("SELECT 1"), lambda: acesso.estrutura):  # nunca o banco de outro
+                    with banco.usar(acesso), self.assertRaisesRegex(banco.ErroBanco, "ainda não conectou"):
                         ler()
         antes = usuarios.hash_guardado("loja@exemplo.com")
         self._no_prompt("criar", "loja@exemplo.com")  # ja existe: so troca a senha
@@ -471,8 +376,8 @@ class TestaMemoriaNoBanco(unittest.TestCase):
             "INSERT INTO papeis (usuario, papel) VALUES ('ana@exemplo.com', 'administrador')",
             "DELETE FROM usuarios",
         ):
-            with self.subTest(sql=sql), self.assertRaises(banco.ERRO_DE_CONSULTA):
-                with banco.conectar(BANCO_DE_TESTE, armazem.USUARIO, armazem.SENHA) as aberta:
+            with self.subTest(sql=sql), self.assertRaises(psycopg.Error):
+                with armazem.conectar(BANCO_DE_TESTE, armazem.USUARIO, armazem.SENHA) as aberta:
                     aberta.execute(sql)
         self.assertTrue(cadastro.remover("ana@exemplo.com"))
         self.assertIsNone(usuarios.conferir("ana@exemplo.com", senha))

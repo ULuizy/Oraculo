@@ -38,9 +38,11 @@ próprios funcionários.
 - **Auditoria:** existiu e foi retirada em 23/12/2026, a pedido do usuário.
 
 Status: feito em 23/12/2026 (como usar: README, "Empresas e funcionários"). Testado com
-modelo de mentira; falta usar com o modelo real. Falta também: a empresa conectar o próprio
-banco pela tela. Hoje a conta dela nasce sem banco, e quem conecta é o superusuário, por comando
-(`empresas.bat conectar`), só com PostgreSQL.
+modelo de mentira; falta usar com o modelo real.
+
+- **Banco pela tela (23/12/2026):** a empresa conecta o próprio banco na página Empresa e escolhe os
+  schemas que a IA lê. PostgreSQL, MySQL/MariaDB e SQL Server; SSL obrigatório com certificado conferido;
+  senha cifrada. O superusuário não conecta mais. Falta testar MySQL e SQL Server num banco de verdade.
 
 ## 4. Modelo configurável por provedor
 
@@ -48,7 +50,8 @@ O modelo é escolhido em configuração (`.env`): `ollama` (local, padrão), `op
 (GPT via API) e `anthropic` (Claude via API). Chave só no `.env`; streaming continua
 funcionando; testes com mock.
 
-Status: prompt entregue ao Claude em 23/12/2026.
+Status: é a **próxima tarefa** (dito pelo usuário em 23/12/2026). Terá as duas opções, local e nuvem. Nada
+no código ainda; `app/nucleo/cofre.py` já serve para guardar as chaves.
 
 ---
 

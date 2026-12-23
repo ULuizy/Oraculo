@@ -11,7 +11,8 @@ from contextvars import ContextVar
 
 import psycopg
 
-from app.nucleo import banco
+from app import config
+from app.nucleo.conectores import ErroBanco
 
 NOME_BANCO = "oraculo"
 USUARIO = "oraculo_app"
@@ -19,6 +20,15 @@ SENHA = "PG_SENHA_APP"  # nome da variavel no .env
 CONEXOES_GUARDADAS = 4  # abertas a espera da proxima consulta; abrir uma nova custa uns 27 ms
 
 Lembranca = namedtuple("Lembranca", "id tipo texto criada_em esquecida_em")
+
+
+def conectar(nome_do_banco, usuario, senha):
+    """Uma conexao com o PostgreSQL do proprio Oraculo. "senha" e o NOME da variavel no .env."""
+    try:
+        return psycopg.connect(host=config.ESTE_PC, port=config.PG_PORTA, dbname=nome_do_banco, user=usuario,
+                               password=config.ler_env().get(senha, ""), connect_timeout=5)
+    except psycopg.OperationalError as erro:
+        raise ErroBanco(f"Não consegui abrir o banco {nome_do_banco}. Ligue o PostgreSQL com o iniciar.bat.") from erro
 
 
 _usuario_da_web = ContextVar("usuario_da_web", default=None)
@@ -40,7 +50,7 @@ def _conta_do_windows(usuario_windows):
                     "SELECT nome FROM usuarios WHERE lower(usuario_windows) = lower(%s)",
                     (usuario_windows,),
                 ).fetchone()
-        except banco.ErroBanco:  # quem precisar do banco vai avisar o que fazer
+        except ErroBanco:  # quem precisar do banco vai avisar o que fazer
             return usuario_windows
         _contas_do_windows[usuario_windows] = linha[0] if linha else usuario_windows
     return _contas_do_windows[usuario_windows]
@@ -79,7 +89,7 @@ def _pegar_conexao():
             return aberta
         except psycopg.Error:
             aberta.close()
-    return banco.conectar(NOME_BANCO, USUARIO, SENHA)
+    return conectar(NOME_BANCO, USUARIO, SENHA)
 
 
 def fechar_conexoes():
@@ -105,8 +115,8 @@ def conexao():
             livres.append(aberta)
         else:
             aberta.close()
-    except (banco.ErroBanco, psycopg.Error) as erro:
-        raise banco.ErroBanco(
+    except (ErroBanco, psycopg.Error) as erro:
+        raise ErroBanco(
             "Não consegui acessar a memória. Ligue o PostgreSQL com o iniciar.bat; "
             "se ela ainda não foi criada, rode o instalar.bat."
         ) from erro

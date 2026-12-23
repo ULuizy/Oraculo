@@ -1,17 +1,34 @@
 """Mede o acerto: faz perguntas cuja resposta ja sabemos.
 
-Usa o modelo de verdade e o banco "loja" (precisa do Ollama e do PostgreSQL).
+Usa o modelo de verdade (precisa do Ollama) e uma lojinha num PostgreSQL temporario.
 Para rodar:     .venv\\Scripts\\python -m testes.avaliar_modelo
 Outro modelo:   .venv\\Scripts\\python -m testes.avaliar_modelo qwen3:8b
 Rode de novo sempre que mudar o modelo ou o prompt.
 """
 
+import contextlib
+import io
 import sys
 import time
 from datetime import date
 from decimal import Decimal
 
 from app.nucleo import armazem, banco, chat, decisao, memoria, modelo
+from app.nucleo.conectores import TIPOS
+from scripts import preparar_banco, preparar_memoria
+from testes import postgres_temporario
+
+LOJA = f"""
+CREATE TABLE produtos (id integer PRIMARY KEY, nome text NOT NULL, preco numeric(10, 2) NOT NULL, estoque integer NOT NULL);
+CREATE TABLE vendas (id integer PRIMARY KEY, produto_id integer NOT NULL REFERENCES produtos (id),
+                     quantidade integer NOT NULL, data date NOT NULL);
+CREATE INDEX vendas_do_produto ON vendas (produto_id);
+INSERT INTO produtos VALUES (1, 'Teclado mecânico', 249.90, 12), (2, 'Mouse sem fio', 89.90, 40),
+    (3, 'Monitor 24 polegadas', 799.00, 5), (4, 'Fone de ouvido', 159.90, 0), (5, 'Webcam HD', 129.90, 18);
+INSERT INTO vendas VALUES (1, 1, 2, '2026-11-03'), (2, 2, 5, '2026-11-10'), (3, 3, 1, '2026-11-21'),
+    (4, 4, 3, '2026-12-02'), (5, 2, 4, '2026-12-09'), (6, 5, 2, '2026-12-15');
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO {postgres_temporario.LEITOR};
+"""
 
 # (pergunta, resposta esperada). A resposta pode ser:
 #   um valor        -> precisa estar na PRIMEIRA linha do resultado
@@ -112,9 +129,23 @@ def avaliar_caminhos():
     print(f"\nDecisões certas: {acertos} de {len(CAMINHOS)}\n")
 
 
+def montar_loja():
+    """O acesso a lojinha, criada agora no PostgreSQL temporario."""
+    preparar_banco.criar_usuario(postgres_temporario.LEITOR, postgres_temporario.VARIAVEL)
+    with contextlib.redirect_stdout(io.StringIO()):
+        preparar_memoria.main()
+    preparar_banco.criar_banco_se_faltar("loja")
+    with preparar_banco.conectar_admin("loja") as conexao:
+        conexao.execute(LOJA)
+    return banco.Acesso(TIPOS["postgresql"], lambda: postgres_temporario.destino("loja"), ("public",))
+
+
 def main():
-    with banco.usar(banco.Acesso("loja")):  # o gabarito e o da lojinha
-        _avaliar_tudo()
+    with contextlib.ExitStack() as pilha:
+        for troca in postgres_temporario.trocas():
+            pilha.enter_context(troca)
+        with banco.usar(montar_loja()):
+            _avaliar_tudo()
 
 
 def _avaliar_tudo():

@@ -64,14 +64,13 @@ def colorir_sql(linha):
     )
 
 
-def mostrar_abertura(banco):
+def mostrar_abertura():
     """Mostra o cartao com o logo."""
     linhas = [
         [],
         *([(olho, VIOLETA), ("  ", CINZA), (nome, TURQUESA)] for olho, nome in LOGO),
         [],
         [("pergunte aos seus dados", VIOLETA)],
-        [(f"banco {banco}", CINZA)],
         [],
     ]
     borda = "─" * (LARGURA_DO_CARTAO + 6)

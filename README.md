@@ -112,15 +112,10 @@ Faça à mão, uma vez:
    [Node.js](https://nodejs.org).
 2. Copie a pasta do projeto e, ao lado dela, a pasta `Frontend Oraculo`.
 3. Extraia o PostgreSQL 15 portátil (zip da EDB) em `postgres\pgsql`.
-4. Copie o dump para `dados\dump_homologacao.sql.gz` (tem dados da empresa: transfira com
-   cuidado).
 
 Depois dê dois cliques em `instalar.bat`. Ele monta a `.venv`, instala as bibliotecas, baixa o
-modelo, restaura o banco, aplica as permissões, monta a tela web e cria o comando `oraculo`. Se faltar algo, ele
+modelo, cria o banco do próprio Oráculo, monta a tela web e cria o comando `oraculo`. Se faltar algo, ele
 diz o quê; pode rodar quantas vezes precisar.
-
-Só para avaliar modelos, crie também o banco de exemplo:
-`.venv\Scripts\python -m scripts.criar_banco`.
 
 Versões e licenças: [FERRAMENTAS.md](FERRAMENTAS.md).
 
@@ -128,9 +123,9 @@ Versões e licenças: [FERRAMENTAS.md](FERRAMENTAS.md).
 
 | Comando (em `E:\llm`) | O que faz | Precisa de |
 |---|---|---|
-| `.venv\Scripts\python -m unittest` | testa o código, as travas do banco e tenta vazar dados entre empresas (cria e remove bancos `oraculo_teste...`) | PostgreSQL, só para as travas |
+| `.venv\Scripts\python -m unittest` | testa o código, as travas do banco e tenta vazar dados entre empresas, num PostgreSQL temporário, com SSL, que é apagado no fim | a pasta `postgres/` |
 | `npm test`, em `E:\Frontend Oraculo` | testa o texto formatado da tela | Node.js |
-| `.venv\Scripts\python -m testes.avaliar_modelo` | 14 perguntas sobre o banco `loja` | Ollama e PostgreSQL |
+| `.venv\Scripts\python -m testes.avaliar_modelo` | 33 perguntas, com uma lojinha criada na hora | Ollama |
 | `.venv\Scripts\python -m testes.avaliar_modelo gemma4:12b` | o mesmo com outro modelo | idem |
 
 ## Pastas
@@ -138,12 +133,12 @@ Versões e licenças: [FERRAMENTAS.md](FERRAMENTAS.md).
 | Pasta | Conteúdo |
 |---|---|
 | `app/config.py` | as configurações |
-| `app/nucleo/` | o que o Oráculo sabe fazer, igual no terminal e na web: `chat.py` (fluxo), `modelo.py` (IA), `banco.py`, `internet.py`, `memoria.py`, contas e permissões, `empresas.py`, `validador.py`, `filtros.py` |
+| `app/nucleo/` | o que o Oráculo sabe fazer, igual no terminal e na web: `chat.py` (fluxo), `modelo.py` (IA), `banco.py`, `conectores/` (um arquivo por tipo de banco), `conexoes.py`, `cofre.py`, `internet.py`, `memoria.py`, contas e permissões, `empresas.py`, `validador.py`, `filtros.py` |
 | `app/terminal/` | o chat no terminal |
 | `app/api/` | o servidor web (FastAPI): `rotas/` (os endereços), `sessoes.py` (quem entrou), `esquemas.py` (o que cada pedido precisa ter), `transmissao.py` (a resposta chegando aos poucos), `protecao.py` |
-| `scripts/` | instalar e preparar os bancos (real, memória e exemplo) |
+| `scripts/` | instalar, preparar o banco do Oráculo e cuidar de contas e empresas |
 | `testes/` | testes do código, das travas e avaliação do modelo |
-| `dados/` | dump, bancos e relatório de acesso (dados sensíveis) |
+| `dados/` | o banco do Oráculo, cópias e certificados (dados sensíveis) |
 | `postgres/`, `.venv/` | PostgreSQL e bibliotecas do projeto |
 
 ## Contas e administrador
@@ -210,8 +205,8 @@ memória). Quem é de uma não vê nada da outra.
 
 | Quem | O que faz |
 |---|---|
-| **Administrador do Oráculo** (você) | cadastra empresas no PC e continua podendo tudo o que já podia; também cuida da empresa da própria conta |
-| **Empresa** | cria as contas dos funcionários, muda nome, e-mail e senha, desativa, reativa e **apaga** as subcontas, define o que cada uma vê, e pode dar o papel Empresa a outra pessoa dela |
+| **Administrador do Oráculo** (você) | não conecta nem vê pela tela o banco de outra empresa; cadastra empresas no PC e continua podendo tudo o que já podia; também cuida da empresa da própria conta |
+| **Empresa** | conecta o próprio banco de dados, cria as contas dos funcionários, muda nome, e-mail e senha, desativa, reativa e **apaga** as subcontas, define o que cada uma vê, e pode dar o papel Empresa a outra pessoa dela |
 | **Funcionário** | pergunta e vê só o que a empresa liberou |
 
 As contas que já existiam entraram na primeira empresa ("Minha empresa") e veem o mesmo de antes.
@@ -226,10 +221,29 @@ As contas que já existiam entraram na primeira empresa ("Minha empresa") e veem
   a coluna é `id`). **Ver o alcance** mostra, antes de salvar, quais tabelas ficam em parte, inteiras
   ou bloqueadas.
 
+**Conectar o banco de dados** (página Empresa, **Banco de dados**):
+1. Cole o endereço de conexão que o provedor mostra, ou preencha os campos. Serve PostgreSQL (também
+   Supabase, Neon, AWS e Azure), MySQL ou MariaDB e SQL Server.
+2. **Testar conexão.** O usuário do banco precisa só ler; um que escreva é recusado, e a tela mostra o
+   comando para criar um de leitura.
+3. Escolha os **schemas** (as "pastas" de tabelas) que a IA pode ler e clique em **Conectar**.
+
+- **SSL é obrigatório**, e o certificado do banco é conferido. Se o provedor usa certificado próprio (AWS,
+  Supabase), baixe o arquivo dele e envie na mesma tela.
+- **Libere só o IP do Oráculo** no firewall do provedor; a tela mostra qual é. Quem bloqueia é o provedor. Em
+  casa esse IP pode mudar; num servidor com IP fixo, escreva `IP_DO_ORACULO=...` no `.env`.
+- A senha fica cifrada, não volta para a tela nem vai para a IA. A chave é a `CHAVE_DO_COFRE` do `.env`: sem
+  ela, as empresas precisam conectar de novo. **Quem controla o servidor tem a chave e conseguiria decifrar.**
+- Trocar por **outro** banco tira o acesso dos funcionários até você dizer de novo o que cada um vê: os
+  filtros antigos falavam de outras tabelas. Mudar só os schemas ou a senha mantém tudo.
+- **Sem banco conectado**, todos conversam normalmente com a IA.
+- Endereço interno (deste PC ou da rede local) é recusado. Se o Oráculo roda dentro da empresa, ponha
+  `PERMITIR_REDE_LOCAL=sim` no `.env`; o próprio servidor continua proibido.
+
 **Como os dados ficam protegidos.** O SQL que a IA escreve passa por várias travas:
 1. o **validador** entende o SQL e só aceita uma leitura, em tabelas e com funções permitidas;
 2. o **programa**, e não a IA, troca cada tabela pelo pedaço que a pessoa pode ver;
-3. a sessão do banco é somente leitura;
+3. a sessão do banco é somente leitura (menos no SQL Server, que não tem isso);
 4. o usuário do banco não tem permissão de escrita.
 
 Um filtro só restringe. Com dois, valem os dois. Tabela que ele não sabe restringir fica
@@ -251,39 +265,27 @@ também tem o papel Empresa precisa perdê-lo antes de ser apagado ou de ter a s
 
 ```
 empresas.bat listar
-empresas.bat criar "Acme" 10.0.0.5 5432 vendas leitor PG_SENHA_ACME
-empresas.bat testar Acme
 empresas.bat renomear 1 "Nome da minha empresa"
 usuarios.bat convite Acme          (cria a conta Empresa da Acme)
 ```
 
-Também dá para começar pela conta: `usuarios.bat convite Acme` com um nome novo cadastra a empresa
-sem banco. Ela já entra, conversa e cria funcionários, mas ninguém consulta dados até você rodar
-`empresas.bat conectar Acme 10.0.0.5 5432 vendas leitor PG_SENHA_ACME`.
-
-`PG_SENHA_ACME` é o **nome** de uma linha que você põe no `.env`, nunca a senha. O usuário do
-banco precisa ser só de leitura: um que consiga escrever é recusado. Duas empresas no mesmo banco
-precisam de um valor que as separe: acrescente-o no fim do `criar` e diga a coluna com
-`empresas.bat regra Acme "*.cliente_id"`.
+Um nome novo no convite já cadastra a empresa. O banco de dados, só ela conecta.
 
 A alma, a memória e as dicas sobre o banco das outras empresas ficam em `oraculo/empresas/NÚMERO/`
 (`ALMA.md`, `MEMORIA.md` e `BANCO.md`).
 
 **O que ainda falta**
-- Só bancos PostgreSQL, e a conexão se cadastra por comando: ainda não há tela para isso.
-- Os nomes das tabelas não são segredo dentro da empresa: um funcionário com filtro pode
-  descobrir que uma tabela existe, mas não lê o que há nela.
+- MySQL, MariaDB e SQL Server ainda não foram testados num banco de verdade, só o PostgreSQL.
+- O administrador pode redefinir a senha de uma conta Empresa e entrar com ela.
 - Não há registro de quem perguntou o quê nem do que a empresa mudou (a auditoria foi retirada).
 
 ## O que o chat pode ler
 
-**Todas as tabelas** do esquema `public`, menos as que você escrever em
-`tabelas_bloqueadas.txt` (uma por linha). Depois de mudar o arquivo, ou de trocar de banco ou
-criar tabelas, rode `.venv\Scripts\python -m scripts.preparar_banco`.
+As tabelas dos schemas que a empresa escolheu, se o usuário do banco também puder lê-las. Para esconder
+uma tabela, não dê a esse usuário permissão nela.
 
-Em qualquer tabela ficam escondidas as colunas de senha, token, chave de API, credencial, CPF,
-RG e os campos JSON. Quem bloqueia é o PostgreSQL; o que ficou de fora aparece em
-`dados/acesso_do_chat.txt`.
+Em qualquer tabela o programa esconde as colunas de senha, token, chave de API, credencial, CPF, RG e os
+campos JSON.
 
 > **Atenção antes de abrir para outras pessoas:** nomes, e-mails, telefones e mensagens
 > continuam visíveis para quem tem acesso a tudo da empresa. Para separar por pessoa, use os
@@ -304,7 +306,7 @@ e só o `qwen3:8b` deixou os leads apagados fora da contagem.
 | `mimo-v2.6` | 6,6 a 8,7 GB | código e agentes | não testado |
 | `gpt-oss:20b` | 14 GB | raciocínio e ferramentas | não cabe inteiro em 12 GB |
 
-Trocar de modelo: `ollama pull nome`, mudar `MODELO` em `app/modelo.py`
+Trocar de modelo: `ollama pull nome`, mudar `MODELO` em `app/nucleo/modelo.py`
 e rodar a avaliação.
 
 Alternativa paga por API, sem depender da placa: Claude Haiku 5.5 (a partir de US$ 0,10 /
@@ -324,12 +326,12 @@ saem do seu computador e o código precisa ser adaptado.
 - Faz no máximo 5 consultas por pergunta. Consultas complexas podem sair erradas: confira o
   SQL mostrado na tela.
 - Mostra no máximo 50 linhas por consulta; consultas acima de 15 segundos são canceladas.
-- Os dados são a cópia do dump: não se atualizam sozinhos.
+- Tabela criada há menos de 10 minutos pode ainda não aparecer para a IA.
 
 ## Como ele entende o banco
 
 Antes de escrever o SQL, o modelo recebe as colunas, as ligações entre as tabelas e os
-índices. Quem decide usar um índice é o PostgreSQL; o modelo é orientado a escrever a
+índices. Quem decide usar um índice é o banco; o modelo é orientado a escrever a
 consulta de um jeito que permita isso. Quando ele confundir uma tabela, escreva uma linha
 começando com `- ` em `oraculo/BANCO.md`, explicando para que ela serve.
 

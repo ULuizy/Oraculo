@@ -13,19 +13,19 @@ import secrets
 import psycopg
 from psycopg.types.json import Jsonb
 
-from app.nucleo import armazem, banco, empresas, filtros, usuarios
+from app.nucleo import armazem, empresas, filtros, usuarios
 
 DIAS_DO_CONVITE = 7
 MAXIMO_DE_VALORES = 200  # por filtro
 MAXIMO_DO_TEXTO = 100  # caracteres do nome do filtro e de cada valor
 
 
-def _chamar(funcao, *valores):
+def chamar(funcao, *valores):
     """Chama uma funcao do banco em nome de quem fala. A recusa dela ja vem pronta para mostrar."""
     lugares = ", ".join(["%s"] * (len(valores) + 1))
     with armazem.conexao() as conexao:
         try:
-            conexao.execute(f"SELECT {funcao}({lugares})", (armazem.dono(), *valores))
+            return conexao.execute(f"SELECT {funcao}({lugares})", (armazem.dono(), *valores)).fetchone()[0]
         except psycopg.errors.UniqueViolation:
             raise usuarios.ContaRecusada(usuarios.EMAIL_EM_USO) from None
         except psycopg.errors.RaiseException as recusa:
@@ -49,14 +49,14 @@ def painel():
         convites = conexao.execute(
             "SELECT expira_em FROM convites WHERE empresa_id = %s AND usado_em IS NULL "
             "AND expira_em > now() ORDER BY expira_em", (empresa.id,)).fetchall()
-    return {"eu": armazem.dono(), "empresa": empresa.nome, "conectada": bool(empresa.banco), "pessoas": pessoas,
+    return {"eu": armazem.dono(), "empresa": empresa.nome, "conectada": bool(empresas.conexao_de(empresa.id)), "pessoas": pessoas,
             "convites": [expira.isoformat() for (expira,) in convites]}
 
 
 def estrutura():
-    """{tabela: [colunas]} do banco da empresa, para o gestor escolher onde um filtro se aplica."""
-    acesso = empresas.acesso(so_da_empresa=True)
-    return {tabela: [coluna for coluna, _ in campos] for tabela, campos in sorted(acesso.colunas.items())}
+    """{"schema.tabela": [colunas]} do banco da empresa, para o gestor escolher onde um filtro se aplica."""
+    tabelas = empresas.acesso(so_da_empresa=True).tabelas
+    return {chave: list(tabelas[chave].colunas) for chave in sorted(tabelas)}
 
 
 def alcance(escolhidos):
@@ -64,13 +64,12 @@ def alcance(escolhidos):
     if not escolhidos:
         raise usuarios.ContaRecusada("Crie um filtro primeiro. Sem filtro, a pessoa não vê nada.")
     acesso = empresas.acesso(so_da_empresa=True)
-    nomes = {tabela: [coluna for coluna, _ in campos] for tabela, campos in acesso.colunas.items()}
-    por_filtro = [filtros.condicoes_do_filtro(filtro, nomes, acesso.ligacoes)
-                  for filtro in _com_regras_certas(escolhidos, nomes)]
-    visiveis = {tabela for tabela in nomes if all(tabela in condicoes for condicoes in por_filtro)}
-    livres = {tabela for tabela in visiveis if not any(condicoes[tabela] for condicoes in por_filtro)}
+    por_filtro = [filtros.condicoes_do_filtro(filtro, acesso.tabelas, acesso.estrutura.ligacoes)
+                  for filtro in _com_regras_certas(escolhidos, estrutura())] if acesso.conectado else []
+    visiveis = {tabela for tabela in acesso.tabelas if all(tabela in condicoes for condicoes in por_filtro)}
+    livres = {tabela for tabela in visiveis if all(condicoes[tabela] is filtros.LIVRE for condicoes in por_filtro)}
     return {"filtradas": sorted(visiveis - livres), "livres": sorted(livres),
-            "bloqueadas": sorted(set(nomes) - visiveis)}
+            "bloqueadas": sorted(set(acesso.tabelas) - visiveis)}
 
 
 def criar_funcionario(email):
@@ -78,36 +77,36 @@ def criar_funcionario(email):
     email = usuarios.nome_padrao(email)
     usuarios.validar_email(email)
     nova = secrets.token_urlsafe(12)
-    _chamar("criar_subconta", email, usuarios.hash_da_senha(nova))
+    chamar("criar_subconta", email, usuarios.hash_da_senha(nova))
     return nova
 
 
 def convidar():
     """Devolve o codigo com que um funcionario cria a propria conta (mostrado uma vez so)."""
     codigo = secrets.token_urlsafe(9)
-    _chamar("criar_convite", usuarios.hash_do_convite(codigo), DIAS_DO_CONVITE)
+    chamar("criar_convite", usuarios.hash_do_convite(codigo), DIAS_DO_CONVITE)
     return codigo
 
 
 def mudar_gestor(alvo, ligar):
-    _chamar("mudar_gestor", alvo, ligar)
+    chamar("mudar_gestor", alvo, ligar)
 
 
 def ativar(alvo, ligar):
     """Desativar nao apaga nada: a memoria e os filtros da pessoa ficam."""
-    _chamar("ativar_conta", alvo, ligar)
+    chamar("ativar_conta", alvo, ligar)
 
 
 def gerar_senha(alvo):
     """Devolve uma senha provisoria, mostrada uma vez: a pessoa entra com ela e cria a propria."""
     nova = secrets.token_urlsafe(12)
-    _chamar("gerar_senha", alvo, usuarios.hash_da_senha(nova))
+    chamar("gerar_senha", alvo, usuarios.hash_da_senha(nova))
     return nova
 
 
 def apagar(alvo):
     """Apaga para sempre a conta de um funcionario e a memoria dele."""
-    _chamar("apagar_subconta", alvo)
+    chamar("apagar_subconta", alvo)
 
 
 def _limpos(valores):
@@ -142,21 +141,28 @@ def mudar_acesso(alvo, ve_tudo, escolhidos=()):
     if escolhidos:
         escolhidos = _com_regras_certas(escolhidos, estrutura())
         _experimentar(escolhidos)
-    _chamar("mudar_acesso", alvo, ve_tudo, Jsonb(
+    chamar("mudar_acesso", alvo, ve_tudo, Jsonb(
         {filtro.nome: {"valores": filtro.valores, "regras": filtro.regras} for filtro in escolhidos}))
 
 
 def _experimentar(escolhidos):
     """Um valor que nao serve para a coluna (letra onde ha numero) e recusado agora, e nao na pergunta."""
     acesso = empresas.acesso(so_da_empresa=True)
-    for filtro in escolhidos:
-        for tabela, coluna in filtro.regras.items():
-            onde = [t for t in acesso.colunas if tabela in (t, filtros.TODAS)
-                    and coluna in [nome for nome, _ in acesso.colunas[t]]]
-            for nome in onde:
-                try:
-                    acesso.buscar(filtros.selecionar(nome, [coluna], [filtros.condicao(coluna, filtro.valores)])
-                                  + " LIMIT 0")
-                except banco.ERRO_DE_CONSULTA:
-                    raise usuarios.ContaRecusada(
-                        f"Algum valor de {filtro.nome} não serve para {nome}.{coluna}. Confira.") from None
+    with acesso.sessao() as conexao:
+        for filtro in escolhidos:
+            for tabela, coluna in filtro.regras.items():
+                for achada in acesso.tabelas.values():
+                    if tabela in (achada.chave, filtros.TODAS) and coluna in achada.colunas:
+                        _experimentar_coluna(acesso.conector, conexao, filtro, achada, coluna)
+
+
+def _experimentar_coluna(conector, conexao, filtro, tabela, coluna):
+    tipo = tabela.colunas[coluna]
+    selecao = filtros.selecionar(tabela, [coluna], [filtros.condicao(coluna, tipo, filtro.valores)]).limit(0)
+    try:
+        if all(filtros.valor_serve(tipo, valor) for valor in filtro.valores):
+            return conector.consultar(conexao, selecao.sql(dialect=conector.dialeto), 1)
+    except conector.falhas:
+        pass
+    raise usuarios.ContaRecusada(
+        f"Algum valor de {filtro.nome} não serve para {tabela.chave}.{coluna}. Confira.") from None

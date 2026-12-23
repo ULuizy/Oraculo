@@ -122,7 +122,7 @@ def consumo_da_ia():
 
 def escolher_tabelas(pergunta, historico=()):
     """Devolve as tabelas necessarias. Lista vazia = nenhuma responde."""
-    existentes = [banco.CATALOGO, *banco.listar_tabelas()]
+    existentes = banco.listar_tabelas()
     instrucoes = f"""Você decide se uma pergunta precisa de dados do banco da empresa.
 Se precisar, escolha até {MAXIMO_DE_TABELAS} tabelas da lista, só as necessárias.
 Se for conversa, conhecimento geral ou pedido para pesquisar na internet, devolva a
@@ -143,17 +143,38 @@ O que a pessoa já explicou:
 Como o banco se organiza:
 {memoria.dicas_do_banco()}
 
-Tabelas: {", ".join(existentes)}"""
+Tabelas, por schema (responda "schema.tabela"):
+{listar_por_schema(existentes)}
+Fora dos schemas: {banco.CATALOGO}"""
     resposta = modelo.perguntar(
         instrucoes, pergunta, formato=FORMATO_TABELAS, historico=historico
     )
     escolhidas = dict.fromkeys(json.loads(resposta)["tabelas"])  # sem repetidas
-    return [t for t in escolhidas if t in existentes][:MAXIMO_DE_TABELAS]
+    achadas = dict.fromkeys(filter(None, (_achar_tabela(nome, existentes) for nome in escolhidas)))
+    return list(achadas)[:MAXIMO_DE_TABELAS]
+
+
+def listar_por_schema(tabelas):
+    """O schema aparece uma vez so: com muitas tabelas, economiza leitura do modelo."""
+    schemas = {}
+    for tabela in tabelas:
+        schema, _, nome = tabela.partition(".")
+        schemas.setdefault(schema, []).append(nome)
+    return "\n".join(f"{schema}: {', '.join(nomes)}" for schema, nomes in schemas.items())
+
+
+def _achar_tabela(nome, existentes):
+    """A tabela que o modelo quis dizer, mesmo sem o schema; None se nao existe ou ha duvida."""
+    if nome == banco.CATALOGO or nome in existentes:
+        return nome
+    iguais = [tabela for tabela in existentes if tabela.partition(".")[2] == nome]
+    return iguais[0] if len(iguais) == 1 else None
 
 
 def gerar_sql(pergunta, descricao, historico=(), erro_anterior=""):
     """Pede as consultas ao modelo. Lista vazia = as tabelas nao respondem a pergunta."""
-    instrucoes = f"""Você escreve consultas PostgreSQL.
+    conector = banco.acesso_atual().conector
+    instrucoes = f"""Você escreve consultas para {conector.nome}.
 Hoje é {date.today().isoformat()}.
 
 O que a pessoa já explicou (siga quando tiver a ver com a pergunta):
@@ -171,19 +192,20 @@ Regras:
 - Em "consultas", escreva um SELECT para cada informação pedida, no máximo
   {MAXIMO_DE_CONSULTAS}. Cada texto tem um comando só, sem ponto e vírgula.
 - Use só as tabelas e colunas acima, e junte tabelas somente pelas setas.
+- Escreva toda tabela com o schema na frente, como na lista, e dê a ela um apelido.
 - Ao somar ou contar com várias tabelas, agrupe em CTE ou subconsulta antes de
   juntar, para não repetir linhas.
 - Aproveite os índices: filtre e junte pela coluna pura, sem função em volta. Para
   períodos use >= e <, não EXTRACT nem date_trunc no WHERE.
 - Busque só as colunas necessárias. Para mostrar os atributos de um registro, use
-  SELECT tabela.* com LIMIT 1 (os nomes vêm no resultado).
+  SELECT apelido.* e peça uma linha só (os nomes vêm no resultado).
 - "Maior", "menor", "com mais": agrupe pelo id da coisa perguntada (o lead, não a
-  linha de ligação nem o nome, que se repete), ordene com NULLS LAST e traga o id,
+  linha de ligação nem o nome, que se repete), ordene e traga o id,
   o nome e o valor comparado.
 - "O de maior valor" é MAX do valor; SUM só quando pedirem total ou quantidade.
 - Com GROUP BY, toda coluna fora de SUM, COUNT, MIN ou MAX vai no GROUP BY.
-- Para procurar texto, use ILIKE.
-- Em listas, use LIMIT {banco.MAXIMO_DE_LINHAS}.
+{conector.regras}
+- Em listas, peça no máximo {banco.MAXIMO_DE_LINHAS} linhas.
 - Se nada puder ser respondido com essas tabelas, devolva a lista vazia."""
     if erro_anterior:
         instrucoes += f"\n\nSua tentativa anterior falhou, corrija:\n{erro_anterior}"
@@ -366,7 +388,8 @@ def reunir(pergunta, tela=MUDA, historico=()):
 
     Cada fonte e usada no maximo uma vez, entao ela nao fica em circulos.
     """
-    disponiveis = [decisao.BANCO] + [decisao.INTERNET] * internet.configurada()
+    # sem banco conectado nao ha o que oferecer: a conversa segue normal
+    disponiveis = [decisao.BANCO] * banco.acesso_atual().conectado + [decisao.INTERNET] * internet.configurada()
     consultas, achados, obtido = [], [], []
     while disponiveis:
         tela.passo("Decidindo o que consultar", f'decidir("{resumir(pergunta)}")')
@@ -411,7 +434,7 @@ def _encaminhar(pergunta, tela, historico):
     if comando.lower() == COMANDO_DE_INTERNET:
         return _responder_com_web(resto.strip(), tela, historico)
     consultas, achados = reunir(pergunta, tela, historico)
-    if not consultas:
+    if not consultas and banco.acesso_atual().conectado:
         tela.detalhe("Respondendo sem consultar o banco", sempre=True)
     if consultas or achados:
         return _responder_com_fontes(pergunta, consultas, achados, tela, historico)

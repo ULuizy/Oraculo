@@ -1,59 +1,76 @@
 """As empresas: cada uma com o seu banco, os seus textos e as suas pessoas.
 
-Quem fala pertence a uma empresa so, e e daqui que sai o acesso dela aos dados
-(banco.Acesso). A conexao e o filtro fixo de uma empresa so se cadastram no PC (empresas.bat).
+Quem fala pertence a uma empresa so, e e daqui que sai o acesso dela aos dados (banco.Acesso).
+Quem conecta o banco e a propria empresa, na tela (conexoes.py).
 """
 
+from datetime import datetime
 from typing import NamedTuple
 
-from app.nucleo import armazem, banco
+from app.nucleo import armazem, banco, cofre
+from app.nucleo.conectores import TIPOS, Destino
 from app.nucleo.filtros import Filtro
 
-DA_CASA = 1  # a primeira empresa: o banco e os textos que ja existiam antes de haver empresas
-FILTRO_DA_EMPRESA = "empresa"
+DA_CASA = 1  # a primeira empresa: a dos textos que ja existiam, e a do terminal sem conta vinculada
 NAO_LIBERADO = "A sua empresa ainda não liberou os dados para você. Fale com ela."
-SEM_BANCO = ("A sua empresa ainda não tem um banco de dados conectado. Quem conecta é o administrador "
-             "do Oráculo.")
+SEM_BANCO = ("A sua empresa ainda não conectou um banco de dados. Quem conecta é a conta Empresa, na página "
+             "Empresa, em Banco de dados.")
 SEM_EMPRESA = "Esta conta não está ligada a nenhuma empresa ativa."
 
 
 class Empresa(NamedTuple):
     id: int
     nome: str
-    host: str | None  # sem banco conectado, os cinco sao None
-    porta: int | None
-    banco: str | None
-    usuario_do_banco: str | None
-    senha_env: str | None  # o NOME da senha no .env; a senha nunca fica no banco
-    filtro_valores: list | None  # quando varias empresas moram no mesmo banco
     ve_tudo: bool  # a pessoa que fala ve todos os dados da empresa?
 
 
-_EMPRESA = "e.id, e.nome, e.host, e.porta, e.banco, e.usuario_do_banco, e.senha_env, e.filtro_valores"
+class Conexao(NamedTuple):
+    numero: int
+    empresa: int
+    tipo: str
+    host: str
+    porta: int
+    banco: str
+    usuario: str
+    senha_cifrada: str
+    certificado: str
+    schemas: list
+    conectada_em: datetime
+
+    def destino(self):
+        """Com a senha aberta: so na hora de conectar."""
+        senha = cofre.abrir(self.senha_cifrada, dono_no_cofre(self.empresa))
+        return Destino(self.host, self.porta, self.banco, self.usuario, senha, self.certificado)
+
+
+def dono_no_cofre(empresa):
+    return f"banco da empresa {empresa}"
 
 
 def atual():
     """A empresa de quem esta falando. Sem empresa, ninguem ve nada: levanta ErroBanco."""
     with armazem.conexao() as conexao:
         linha = conexao.execute(
-            f"SELECT {_EMPRESA}, u.ve_tudo FROM usuarios u JOIN empresas e ON e.id = u.empresa_id "
+            "SELECT e.id, e.nome, u.ve_tudo FROM usuarios u JOIN empresas e ON e.id = u.empresa_id "
             "WHERE u.nome = %s AND u.desativado_em IS NULL AND e.desativada_em IS NULL",
             (armazem.dono(),),
         ).fetchone()
         if not linha and not armazem.na_web():  # o terminal do PC sem conta vinculada, como sempre foi
             linha = conexao.execute(
-                f"SELECT {_EMPRESA}, true FROM empresas e WHERE e.id = %s AND e.desativada_em IS NULL",
+                "SELECT id, nome, true FROM empresas WHERE id = %s AND desativada_em IS NULL",
                 (DA_CASA,)).fetchone()
     if not linha:
         raise banco.ErroBanco(SEM_EMPRESA)
     return Empresa(*linha)
 
 
-def regras_da_empresa(conexao, empresa_id):
-    """{tabela: coluna} do filtro fixo da empresa (empresas.bat regra)."""
-    return dict(conexao.execute(
-        "SELECT tabela, coluna FROM regras_de_filtro WHERE empresa_id = %s AND da_empresa "
-        "AND nome = %s AND removida_em IS NULL", (empresa_id, FILTRO_DA_EMPRESA)).fetchall())
+def conexao_de(empresa):
+    """A conexao ativa da empresa, ou None."""
+    with armazem.conexao() as conexao:
+        linha = conexao.execute(
+            "SELECT id, empresa_id, tipo, host, porta, banco, usuario, senha_cifrada, certificado, schemas, conectada_em "
+            "FROM conexoes WHERE empresa_id = %s AND desconectada_em IS NULL", (empresa,)).fetchone()
+    return linha and Conexao(*linha)
 
 
 def filtros_de(conexao, usuario):
@@ -63,38 +80,20 @@ def filtros_de(conexao, usuario):
         "ORDER BY nome", (usuario,))]
 
 
-def _acesso(conexao, empresa, pessoais=(), bloqueio=""):
-    if not empresa.banco:
-        return banco.Acesso("", bloqueio=SEM_BANCO)
-    da_empresa = []
-    if empresa.filtro_valores is not None:
-        da_empresa = [Filtro(FILTRO_DA_EMPRESA, tuple(empresa.filtro_valores),
-                             regras_da_empresa(conexao, empresa.id))]
-    return banco.Acesso(
-        empresa.banco, empresa.usuario_do_banco, empresa.senha_env, empresa.host, empresa.porta,
-        filtros=(*da_empresa, *pessoais),
-        restricoes=tuple(filtro.em_texto() for filtro in pessoais),
-        bloqueio=bloqueio,
-        # no banco da casa, as colunas de senha ja sao bloqueadas pelo proprio PostgreSQL
-        cobrir=empresa.id != DA_CASA,
-    )
-
-
 def acesso(so_da_empresa=False):
     """O que quem fala pode ler agora. "so_da_empresa" ignora os filtros da pessoa (telas do gestor)."""
     empresa = atual()
-    with armazem.conexao() as conexao:
-        if so_da_empresa or empresa.ve_tudo:
-            return _acesso(conexao, empresa)
-        pessoais = filtros_de(conexao, armazem.dono())
-        return _acesso(conexao, empresa, pessoais, bloqueio="" if pessoais else NAO_LIBERADO)
-
-
-def acesso_da_empresa(numero):
-    """O alcance da empresa inteira, para conferir no PC (empresas.bat testar)."""
-    with armazem.conexao() as conexao:
-        linha = conexao.execute(f"SELECT {_EMPRESA}, true FROM empresas e WHERE e.id = %s", (numero,)).fetchone()
-        return _acesso(conexao, Empresa(*linha))
+    conexao = conexao_de(empresa.id)
+    if not conexao:
+        return banco.Acesso(bloqueio=SEM_BANCO)
+    pessoais, bloqueio = (), ""
+    if not (so_da_empresa or empresa.ve_tudo):
+        with armazem.conexao() as aberta:
+            pessoais = tuple(filtros_de(aberta, armazem.dono()))
+        bloqueio = "" if pessoais else NAO_LIBERADO
+    return banco.Acesso(
+        TIPOS[conexao.tipo], conexao.destino, tuple(conexao.schemas), conexao.numero, pessoais,
+        restricoes=tuple(filtro.em_texto() for filtro in pessoais), bloqueio=bloqueio)
 
 
 def e_subconta(alvo):

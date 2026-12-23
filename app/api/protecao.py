@@ -7,6 +7,8 @@ from fastapi.responses import JSONResponse
 from starlette.datastructures import MutableHeaders
 
 MAXIMO_DO_CORPO = 16_000  # bytes
+MAXIMO_COM_CERTIFICADO = 250_000  # o arquivo de autoridades de alguns provedores e grande
+ROTAS_COM_CERTIFICADO = ("/api/empresa/banco/testar", "/api/empresa/banco/conectar")
 CABECALHOS = {
     "Content-Security-Policy":
         "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
@@ -32,7 +34,7 @@ def _recusar(pedido):
     tamanho = pedido.headers.get("Content-Length", "")
     if not tamanho.isdecimal():
         return erro(HTTPStatus.LENGTH_REQUIRED, "Pedido mal formado.")
-    if int(tamanho) > MAXIMO_DO_CORPO:
+    if int(tamanho) > (MAXIMO_COM_CERTIFICADO if pedido.url.path in ROTAS_COM_CERTIFICADO else MAXIMO_DO_CORPO):
         return erro(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "Texto grande demais.")
     return None
 

@@ -1,40 +1,40 @@
-"""Tudo o que fala com o BANCO DE DADOS (PostgreSQL) fica aqui.
+"""Os dados da empresa: o que uma pessoa pode ler, e por onde.
 
-Cada pessoa le pelo seu Acesso: o banco da empresa dela e os filtros que valem para ela. Uma
-consulta passa por tres travas: o validador (so SELECT), a sessao somente leitura e o usuario do
-banco, que nao tem permissao de escrever (veja scripts/preparar_banco.py).
+Cada pessoa le pelo seu Acesso: o banco que a empresa dela conectou (conexoes.py), nos schemas que
+ela escolheu e com os filtros que valem para a pessoa. Uma consulta passa por tres travas: o
+validador (so SELECT, e so as tabelas liberadas), a sessao de leitura e o usuario do banco, que nao
+pode escrever (conferido ao conectar). Como falar com cada tipo de banco fica em conectores/.
 """
 
 import re
+import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import cached_property
+from typing import Callable, NamedTuple
 
-import psycopg
-from psycopg import sql as montar
+from sqlglot import exp
 
-from app import config
 from app.nucleo import filtros as regras
 from app.nucleo import validador
+from app.nucleo.conectores import Destino, ErroBanco, ErroDeConexao, ErroDeConsulta
+from app.nucleo.conectores.base import Conector
 
-NOME_BANCO = "homologacao"
 MAXIMO_DE_LINHAS = 50
 LIMITE_DESCRICAO = 12_000  # caracteres; acima disso, tabelas vizinhas ficam de fora
+VALIDADE_DA_ESTRUTURA = 600  # segundos; ler de novo a cada pergunta custaria varias idas ao banco
 
-ERRO_DE_CONSULTA = psycopg.Error  # o chat nao precisa conhecer a biblioteca
+ERRO_DE_CONSULTA = ErroDeConsulta  # o chat nao precisa conhecer os conectores
 
 # "tabela" a mais na lista, para perguntas sobre o proprio banco
 CATALOGO = "estrutura_do_banco"
-# "FROM tabela apelido" e "JOIN tabela AS apelido", sem confundir palavra do SQL com apelido
-TABELA_E_APELIDO = re.compile(
-    r"\b(?:FROM|JOIN)\s+(?:public\.)?(\w+)(?:\s+(?:AS\s+)?(?!(?:JOIN|LEFT|RIGHT|INNER|FULL"
-    r"|CROSS|NATURAL|WHERE|ON|USING|GROUP|HAVING|ORDER|LIMIT|OFFSET|UNION|WINDOW)\b)(\w+))?",
-    re.IGNORECASE,
-)
-DESCRICAO_DO_CATALOGO = """information_schema.tables(table_schema varchar, table_name varchar)
-information_schema.columns(table_schema varchar, table_name varchar, column_name varchar, data_type varchar)
-Nas duas, filtre sempre table_schema = 'public'."""
+COLUNAS_DO_CATALOGO = {
+    "tables": ("table_schema", "table_name"),
+    "columns": ("table_schema", "table_name", "column_name", "data_type"),
+}
+DESCRICAO_DO_CATALOGO = "\n".join(
+    f"information_schema.{nome}({', '.join(colunas)})" for nome, colunas in COLUNAS_DO_CATALOGO.items())
 
 # Colunas que o chat NUNCA le, em qualquer tabela. Na duvida, bloqueamos.
 COLUNAS_BLOQUEADAS = re.compile(
@@ -45,121 +45,115 @@ COLUNAS_BLOQUEADAS = re.compile(
     re.IGNORECASE,
 )
 TIPOS_BLOQUEADOS = {"json", "jsonb"}  # campo livre: pode guardar qualquer coisa
-# para o banco que nao foi preparado por nos: a sessao ja nasce sem poder escrever
-SESSAO_DE_LEITURA = ("-c default_transaction_read_only=on -c statement_timeout=15000 "
-                     "-c search_path=public -c timezone=America/Sao_Paulo")
 
 TIPOS_CURTOS = {
     "character varying": "varchar",
     "timestamp with time zone": "timestamptz",
+    "timestamp without time zone": "timestamp",
     "double precision": "float",
 }
-
-
-class ErroBanco(Exception):
-    """O banco nao pode ser aberto. A mensagem diz o que verificar."""
 
 
 def coluna_bloqueada(coluna, tipo):
     return tipo in TIPOS_BLOQUEADOS or bool(COLUNAS_BLOQUEADAS.search(coluna))
 
 
-def conectar(nome_banco=None, usuario=config.USUARIO_LEITURA, senha="PG_SENHA_LEITURA",
-             host=config.ESTE_PC, porta=config.PG_PORTA, opcoes=""):
-    """Abre uma conexao. "senha" e o NOME da variavel no arquivo .env."""
-    try:
-        return psycopg.connect(
-            host=host,
-            port=porta,
-            dbname=nome_banco or NOME_BANCO,
-            user=usuario,
-            password=config.ler_env().get(senha, ""),
-            connect_timeout=5,
-            options=opcoes,
-            sslmode="prefer" if host == config.ESTE_PC else "require",  # fora do PC, so cifrado
-        )
-    except psycopg.OperationalError as erro:
-        o_que_fazer = ("Ligue o PostgreSQL com o iniciar.bat." if host == config.ESTE_PC
-                       else "Confira se ele está ligado e se a conexão da empresa está certa.")
-        raise ErroBanco(f"Não consegui abrir o banco {nome_banco or NOME_BANCO}. {o_que_fazer}") from erro
+class Estrutura(NamedTuple):
+    """O que existe nos schemas escolhidos, ja sem as colunas que o chat nunca le."""
+
+    tabelas: dict  # {"schema.tabela": filtros.Tabela}
+    ligacoes: list  # [(tabela, coluna, destino, coluna do destino)]
+    indices: dict  # {tabela: [colunas de cada indice]}
+
+
+def ler_estrutura(conector, conexao, schemas):
+    tabelas = {}
+    for schema, nome, coluna, tipo, legivel in conector.colunas(conexao, schemas):
+        if "." in schema or "." in nome:  # "a.b.c" poderia ser duas tabelas: fica de fora
+            continue
+        tabela = tabelas.setdefault(f"{schema}.{nome}", {"schema": schema, "nome": nome, "colunas": {}, "inteira": True})
+        if legivel and not coluna_bloqueada(coluna, tipo):
+            tabela["colunas"][coluna] = TIPOS_CURTOS.get(tipo, tipo)
+        else:
+            tabela["inteira"] = False
+    tabelas = {chave: regras.Tabela(**campos) for chave, campos in tabelas.items() if campos["colunas"]}
+    ligacoes = [(f"{a}.{b}", coluna, f"{c}.{d}", destino)
+                for a, b, coluna, c, d, destino in conector.ligacoes(conexao, schemas)]
+    por_indice = {}
+    for schema, nome, indice, coluna in conector.indices(conexao, schemas):
+        por_indice.setdefault((f"{schema}.{nome}", indice), []).append(coluna)
+    indices = {}
+    for (chave, _), colunas in por_indice.items():
+        indices.setdefault(chave, []).append(tuple(colunas))
+    return Estrutura(tabelas, ligacoes, indices)
+
+
+_estruturas = {}  # numero da conexao -> (quando foi lida, Estrutura)
 
 
 @dataclass
 class Acesso:
     """O que uma pessoa pode ler, e por onde. Vale por uma pergunta."""
 
-    banco: str
-    usuario: str = config.USUARIO_LEITURA
-    senha: str = "PG_SENHA_LEITURA"
-    host: str = config.ESTE_PC
-    porta: int = config.PG_PORTA
+    conector: Conector | None = None  # None: a empresa nao tem banco conectado
+    destino: Callable[[], Destino] | None = None  # so abre a senha guardada na hora de conectar
+    schemas: tuple = ()
+    numero: int | None = None  # o da conexao, que muda quando a empresa conecta outra vez
     filtros: tuple = ()
     restricoes: tuple = ()  # os filtros da pessoa, em texto, para avisar que ela ve so uma parte
     bloqueio: str = ""  # por que a pessoa nao ve dado nenhum, em texto para ela (vazio: ve)
-    cobrir: bool = False  # o banco nao foi preparado por nos: aqui escondemos as colunas de senha
 
-    def conectar(self):
-        if not self.banco:  # empresa sem banco: nunca cair no da casa, que e o padrao de conectar
-            raise ErroBanco(self.bloqueio)
-        return conectar(self.banco, self.usuario, self.senha, self.host, self.porta, SESSAO_DE_LEITURA)
+    @property
+    def conectado(self):
+        return self.conector is not None
 
-    def buscar(self, sql, parametros=None):
-        with self.conectar() as conexao:
-            conexao.read_only = True
-            return conexao.execute(sql, parametros).fetchall()
+    @contextmanager
+    def sessao(self):
+        if not self.conectado:
+            raise ErroDeConexao(self.bloqueio)
+        with self.conector.sessao(self.destino()) as conexao:
+            yield conexao
 
-    @cached_property
-    def existentes(self):
-        """Todas as tabelas do banco, inclusive as que o chat nao le."""
-        return {nome for (nome,) in self.buscar(
-            "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-            "WHERE n.nspname = 'public' AND c.relkind IN ('r', 'v', 'm', 'f', 'p')")}
-
-    @cached_property
-    def _todas_as_colunas(self):
-        colunas = {}
-        for tabela, coluna, tipo in self.buscar(
-                "SELECT table_name, column_name, data_type FROM information_schema.columns "
-                "WHERE table_schema = 'public' ORDER BY table_name, ordinal_position"):
-            if not (self.cobrir and coluna_bloqueada(coluna, tipo)):
-                colunas.setdefault(tabela, []).append((coluna, TIPOS_CURTOS.get(tipo, tipo)))
-        return colunas
+    @property
+    def estrutura(self):
+        """Tudo o que ha nos schemas da empresa, sem os filtros da pessoa."""
+        lida_em, estrutura = _estruturas.get(self.numero, (0, None))
+        if not estrutura or time.monotonic() - lida_em > VALIDADE_DA_ESTRUTURA:
+            with self.sessao() as conexao:
+                estrutura = ler_estrutura(self.conector, conexao, self.schemas)
+            _estruturas[self.numero] = (time.monotonic(), estrutura)
+        return estrutura
 
     @cached_property
     def fontes(self):
-        """{tabela: SELECT com o pedaco permitido}. Vazio quando a pessoa le as tabelas inteiras."""
-        if not (self.filtros or self.cobrir):
-            return {}
-        nomes = {tabela: [coluna for coluna, _ in campos] for tabela, campos in self._todas_as_colunas.items()}
-        return regras.fontes(self.filtros, nomes, self.ligacoes)
-
-    @cached_property
-    def ligacoes(self):
-        """As chaves estrangeiras de uma coluna so: (tabela, coluna, destino, coluna do destino)."""
-        return self.buscar(
-            """SELECT origem.relname, a.attname, destino.relname, b.attname
-               FROM pg_constraint c
-               JOIN pg_class origem ON origem.oid = c.conrelid
-               JOIN pg_class destino ON destino.oid = c.confrelid
-               JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
-               JOIN pg_attribute b ON b.attrelid = c.confrelid AND b.attnum = c.confkey[1]
-               WHERE c.contype = 'f' AND cardinality(c.conkey) = 1
-                 AND origem.relnamespace = 'public'::regnamespace
-                 AND destino.relnamespace = 'public'::regnamespace""")
-
-    @cached_property
-    def colunas(self):
-        """{tabela: [(coluna, tipo)]} do que a pessoa pode ler."""
+        """{tabela: o que ler no lugar dela}, so das que a pessoa pode ler."""
         if self.bloqueio:
             return {}
-        inteiras = not (self.filtros or self.cobrir)
-        return {tabela: campos for tabela, campos in self._todas_as_colunas.items()
-                if inteiras or tabela in self.fontes}
+        estrutura = self.estrutura
+        return regras.fontes(self.filtros, estrutura.tabelas, estrutura.ligacoes, self.conector.cercar)
+
+    @cached_property
+    def tabelas(self):
+        """{"schema.tabela": Tabela} do que a pessoa pode ler."""
+        return {chave: self.estrutura.tabelas[chave] for chave in self.fontes}
+
+    def _catalogo(self):
+        """O information_schema, so com as tabelas que a pessoa le."""
+        por_schema = {}
+        for tabela in self.tabelas.values():
+            por_schema.setdefault(tabela.schema, []).append(tabela.nome)
+        visiveis = exp.or_(*(
+            exp.and_(exp.column("table_schema").eq(exp.Literal.string(schema)),
+                     exp.column("table_name").isin(*map(exp.Literal.string, nomes)))
+            for schema, nomes in por_schema.items())) if por_schema else exp.false()
+        return {f"information_schema.{nome}": exp.select(*(exp.alias_(exp.column(c), c) for c in colunas))
+                .from_(exp.table_(nome, db="information_schema")).where(visiveis.copy())
+                for nome, colunas in COLUNAS_DO_CATALOGO.items()}
 
     def preparar(self, sql):
-        """O SQL que vai rodar: conferido e, se for o caso, so com o pedaco permitido."""
-        arvore = validador.validar(sql, self.colunas, self.existentes)
-        return validador.escrever(validador.cobrir(arvore, self.fontes))
+        """O SQL que vai rodar: conferido, e lendo so o pedaco permitido."""
+        catalogo = self._catalogo() if "information_schema" in sql.lower() else {}
+        return validador.preparar(sql, self.conector, {**self.fontes, **catalogo})
 
 
 _acesso = ContextVar("acesso", default=None)
@@ -186,7 +180,8 @@ def limites():
     """O que o modelo precisa saber sobre o alcance da pessoa ("" = ela ve tudo)."""
     acesso = acesso_atual()
     if acesso.bloqueio:
-        return f"Esta pessoa não vê nenhum dado da empresa agora. Se ela pedir dados, explique: {acesso.bloqueio}"
+        return ("Esta pessoa não vê nenhum dado da empresa agora. Converse normalmente sobre qualquer outro "
+                f"assunto; se ela pedir dados da empresa, explique: {acesso.bloqueio}")
     if acesso.restricoes:
         return (f"Esta pessoa vê só uma parte dos dados ({'; '.join(acesso.restricoes)}), e o programa já "
                 "aplica isso sozinho: não repita esse filtro no SQL. Os totais são só dessa parte, "
@@ -194,93 +189,43 @@ def limites():
     return ""
 
 
-def _buscar(sql, parametros=None):
-    return acesso_atual().buscar(sql, parametros)
-
-
 def listar_tabelas():
-    """Nomes das tabelas que a pessoa pode ler."""
-    return sorted(acesso_atual().colunas)
+    """As tabelas que a pessoa pode ler, como "schema.tabela"."""
+    return sorted(acesso_atual().tabelas)
 
 
-def _ligacoes(tabelas):
-    """Chaves estrangeiras: (tabela, coluna, tabela_apontada)."""
-    return _buscar(
-        """SELECT origem.relname, a.attname, destino.relname
-           FROM pg_constraint c
-           JOIN pg_class origem ON origem.oid = c.conrelid
-           JOIN pg_class destino ON destino.oid = c.confrelid
-           JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
-           WHERE c.contype = 'f' AND origem.relname = ANY(%s)""",
-        (tabelas,),
-    )
-
-
-def _pontes(tabelas):
+def _pontes(tabelas, ligacoes):
     """Outras tabelas que ligam duas ou mais das pedidas (ex.: muitos para muitos)."""
-    linhas = _buscar(
-        """SELECT origem.relname
-           FROM pg_constraint c
-           JOIN pg_class origem ON origem.oid = c.conrelid
-           JOIN pg_class destino ON destino.oid = c.confrelid
-           WHERE c.contype = 'f' AND destino.relname = ANY(%s)
-           GROUP BY origem.relname HAVING count(DISTINCT destino.relname) > 1""",
-        (tabelas,),
-    )
-    return [nome for (nome,) in linhas]
-
-
-def _indices(tabelas):
-    """{tabela: [colunas de cada indice]}, sem a chave primaria nem indices parciais."""
-    indices = {}
-    for tabela, colunas in _buscar(
-        """SELECT t.relname, array_agg(a.attname::text ORDER BY k.posicao)
-           FROM pg_index i
-           JOIN pg_class t ON t.oid = i.indrelid
-           JOIN pg_namespace n ON n.oid = t.relnamespace
-           CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(numero, posicao)
-           JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.numero
-           WHERE n.nspname = 'public' AND t.relname = ANY(%s)
-             AND NOT i.indisprimary AND i.indpred IS NULL
-           GROUP BY t.relname, i.indexrelid
-           ORDER BY 1, 2""",
-        (tabelas,),
-    ):
-        indices.setdefault(tabela, []).append(tuple(colunas))
-    return indices
+    destinos = {}
+    for origem, _, destino, _ in ligacoes:
+        if destino in tabelas:
+            destinos.setdefault(origem, set()).add(destino)
+    return {origem for origem, achados in destinos.items() if len(achados) > 1}
 
 
 def descrever_tabelas(nomes):
     """Descreve as tabelas pedidas, com os indices, e, se couber, as vizinhas."""
-    catalogo = [DESCRICAO_DO_CATALOGO] if CATALOGO in nomes else []
+    acesso = acesso_atual()
+    textos = [DESCRICAO_DO_CATALOGO] if CATALOGO in nomes else []
     nomes = [nome for nome in nomes if nome != CATALOGO]
     if not nomes:
-        return "\n".join(catalogo)
-    referenciadas = {destino for _, _, destino in _ligacoes(nomes)}
-    vizinhas = sorted(referenciadas.union(_pontes(nomes)) - set(nomes))
-    todas = [*nomes, *vizinhas]
-    colunas = acesso_atual().colunas
-    apontam = {(tabela, coluna): destino for tabela, coluna, destino in _ligacoes(todas)}
-    indices = _indices(todas)
+        return "\n".join(textos)
+    _, ligacoes, indices = acesso.estrutura
+    referenciadas = {destino for origem, _, destino, _ in ligacoes if origem in nomes}
+    vizinhas = sorted(referenciadas.union(_pontes(nomes, ligacoes)) - set(nomes))
+    apontam = {(origem, coluna): f" -> {destino}.{chave}" for origem, coluna, destino, chave in ligacoes}
 
-    textos = catalogo
-    for tabela in todas:
-        if tabela not in colunas:  # sem permissao de leitura
+    for chave in [*nomes, *vizinhas]:
+        if chave not in acesso.tabelas:  # sem permissao de leitura
             continue
-        campos = ", ".join(
-            f"{coluna} {tipo}"
-            + (f" -> {apontam[tabela, coluna]}.id" if (tabela, coluna) in apontam else "")
-            for coluna, tipo in colunas[tabela]
-        )
-        texto = f"{tabela}({campos})"
-        legiveis = {coluna for coluna, _ in colunas[tabela]}
+        colunas = acesso.tabelas[chave].colunas
+        campos = ", ".join(f"{coluna} {tipo}{apontam.get((chave, coluna), '')}" for coluna, tipo in colunas.items())
+        texto = f"{chave}({campos})"
         uteis = dict.fromkeys(  # sem repetidos, e so com colunas que o chat le
-            f"({', '.join(indice)})"
-            for indice in indices.get(tabela, []) if legiveis.issuperset(indice)
-        )
+            f"({', '.join(indice)})" for indice in indices.get(chave, []) if set(indice) <= set(colunas))
         if uteis:
             texto += f" índices: {', '.join(uteis)}"
-        if tabela in vizinhas and len("\n".join(textos + [texto])) > LIMITE_DESCRICAO:
+        if chave in vizinhas and len("\n".join(textos + [texto])) > LIMITE_DESCRICAO:
             continue
         textos.append(texto)
     return "\n".join(textos)
@@ -293,66 +238,9 @@ def consultar(sql):
     linhas do que o limite, para ninguem achar que viu o resultado inteiro.
     """
     acesso = acesso_atual()
-    sql = acesso.preparar(sql)
-    try:
-        return _executar(sql)
-    except psycopg.errors.InsufficientPrivilege:
-        # "*" pede tambem as colunas bloqueadas, e o PostgreSQL recusa a consulta toda
-        colunas = {tabela: campos for tabela, campos in acesso.colunas.items()
-                   if re.search(rf"\b{tabela}\b", sql, re.IGNORECASE)}
-    try:
-        return _executar(_escrever_colunas(sql, colunas))
-    except psycopg.errors.InsufficientPrivilege:  # "*" sem o nome da tabela
-        return _executar(_cobrir_tabelas(sql, colunas))
-
-
-def _executar(sql):
-    # o limite vai na propria consulta: o PostgreSQL para cedo e so manda essas linhas
-    limitada = f"SELECT * FROM (\n{sql}\n) AS consulta LIMIT {MAXIMO_DE_LINHAS + 1}"
-    with acesso_atual().conectar() as conexao:
-        conexao.read_only = True
-        # prepare=True faz o PostgreSQL recusar dois comandos no mesmo texto
-        cursor = conexao.execute(limitada, prepare=True)
-        linhas = cursor.fetchall()
-        colunas = [c.name for c in cursor.description]
+    if not acesso.conectado:
+        raise ErroDeConexao(acesso.bloqueio)
+    pronto = acesso.preparar(sql)
+    with acesso.sessao() as conexao:
+        colunas, linhas = acesso.conector.consultar(conexao, pronto, MAXIMO_DE_LINHAS + 1)
     return colunas, linhas[:MAXIMO_DE_LINHAS], len(linhas) > MAXIMO_DE_LINHAS
-
-
-def _escrever_colunas(sql, colunas):
-    """Troca "apelido.*" pelas colunas liberadas, sem mudar o resto da consulta.
-
-    A tabela continua a mesma, entao indices e GROUP BY pela chave seguem valendo.
-    """
-    apelidos = {}
-    for tabela, apelido in TABELA_E_APELIDO.findall(sql):
-        apelidos[tabela] = apelidos[apelido or tabela] = tabela
-
-    def escrever(achado):
-        nome = achado[1]
-        campos = colunas.get(apelidos.get(nome))
-        return ", ".join(f'{nome}."{campo}"' for campo, _ in campos) if campos else achado[0]
-
-    return re.sub(r"\b(\w+)\.\*", escrever, sql)
-
-
-def _cobrir_tabelas(sql, colunas):
-    """A mesma consulta, em que cada tabela citada so tem as colunas liberadas.
-
-    Uma CTE com o nome da tabela passa na frente dela; as permissoes continuam
-    valendo, e NOT MATERIALIZED deixa o PostgreSQL usar os indices normalmente.
-    """
-    partes = []
-    for tabela, campos in colunas.items():
-        parte = montar.SQL("{} AS NOT MATERIALIZED (SELECT {} FROM public.{})").format(
-            montar.Identifier(tabela),
-            montar.SQL(", ").join(montar.Identifier(campo) for campo, _ in campos),
-            montar.Identifier(tabela),
-        )
-        partes.append(parte.as_string())
-        sql = re.sub(rf"\bpublic\.(?={tabela}\b)", "", sql, flags=re.IGNORECASE)
-    if not partes:  # tabela bloqueada: a recusa vale
-        return sql
-    inicio = re.match(r"\s*WITH\s+(RECURSIVE\s+)?", sql, re.IGNORECASE)
-    if inicio:  # a consulta ja tem CTEs: as nossas vem antes
-        return f"{inicio[0]}{', '.join(partes)}, {sql[inicio.end():]}"
-    return f"WITH {', '.join(partes)} {sql}"
