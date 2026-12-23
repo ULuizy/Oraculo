@@ -30,8 +30,8 @@ from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.widgets import Frame, TextArea
 from prompt_toolkit.widgets.base import Border
 
-from app import area_de_transferencia, monitor
-from app.tela import DESTAQUE, QUADROS, TURQUESA, pintar
+from app.terminal import area_de_transferencia, monitor
+from app.terminal.tela import DESTAQUE, QUADROS, TURQUESA, pintar
 
 INTERVALO_DE_DESENHO = 0.2  # segundos
 LINHAS_POR_GIRO_DA_RODA = 3

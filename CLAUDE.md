@@ -9,7 +9,7 @@ antes de mudar dados de modelos ou preços.
 ## O projeto
 Assistente em português que conversa sobre qualquer assunto (como um GPT) e **consulta o
 banco sempre que a pergunta pedir dados da empresa**.
-Fase atual: protótipo no PC, no terminal. Depois: servidor na nuvem e chat pela web.
+Fase atual: protótipo no PC, no terminal e na web (FastAPI + Vue 3). Depois: servidor na nuvem.
 
 ## Como me ajudar
 - Responda em português, em linguagem simples.
@@ -26,20 +26,23 @@ Fase atual: protótipo no PC, no terminal. Depois: servidor na nuvem e chat pela
 
 ## Estrutura
 ```
-app/       chat.py (fluxo), modelo.py (LLM), banco.py, internet.py, memoria.py, armazem.py, janela.py, tela.py,
-           web.py (servidor HTTP), usuarios.py (login), contas.py (/usuario), permissoes.py,
-           administracao.py (o que a tela de admin lê), ...
+app/config.py
+app/nucleo/    chat.py (fluxo), modelo.py (LLM), banco.py, internet.py, memoria.py, armazem.py,
+               usuarios.py (login), contas.py (/usuario), permissoes.py, administracao.py, servicos.py
+app/terminal/  conversa.py (laço e comandos), janela.py, tela.py, monitor.py, area_de_transferencia.py
+app/api/       aplicacao.py (monta o FastAPI), rotas/ (conta, conversa, ia, administracao), sessoes.py,
+               esquemas.py (Pydantic), transmissao.py (resposta aos poucos), protecao.py (CSP, limites)
+               nucleo não importa terminal nem api
 oraculo/   ALMA.md (personalidade), BANCO.md (o que são as tabelas que o modelo confunde),
            MEMORIA.md (anotações à mão; pessoal, fora do repositório)
 scripts/   instalar.py, preparar_banco.py (cluster, dump, permissões),
            preparar_memoria.py (banco "oraculo"), criar_banco.py ("loja"), usuarios.py
-testes/    test_fluxo.py, test_web.py, test_seguranca.py, avaliar_modelo.py
+testes/    test_fluxo.py, test_api.py, test_seguranca.py, avaliar_modelo.py
 dados/     dump, cluster pg/, acesso_do_chat.txt   (sensível)
 postgres/  PostgreSQL 15.20 portátil        .venv/  bibliotecas
 instalar.bat, iniciar.bat, parar.bat, web.bat, usuarios.bat, requirements.txt
-E:\Frontend Oraculo\  tela web, fora deste repositório: index.html, admin.html, icone.svg,
-           css/ (base, alma, entrada, conversa, painel, trilho, admin), js/ (base, texto, alma,
-           conversa, painel, trilho, conta; admin.js só na admin.html; nesta ordem, conta.js liga tudo). Arquivo novo entra em ESTILOS/SCRIPTS do web.py
+E:\Frontend Oraculo\  tela web em Vue 3 + Vite, outro repositório: src/paginas, src/componentes (admin/),
+           src/estado (dados divididos), src/alma (íris e céu), src/estilos, testes/. O servidor entrega dist/
 ```
 
 ## Comandos (em `E:\llm`; sempre o Python da `.venv`)
@@ -49,6 +52,8 @@ E:\Frontend Oraculo\  tela web, fora deste repositório: index.html, admin.html,
   vazia (até apontar o que falta); **não testado num PC novo de verdade**
 - `oraculo` (de qualquer pasta): atalho em `%LOCALAPPDATA%\Microsoft\WindowsApps\oraculo.cmd`,
   criado pelo instalador, que chama o `iniciar.bat`
+- `web.bat`: servidor web (`-m app.api`), porta 8050
+- Em `E:\Frontend Oraculo`: `npm run build` (**obrigatório depois de mudar a tela**), `npm run dev`, `npm test`
 - `.venv\Scripts\python -m unittest`
 - `.venv\Scripts\python -m testes.avaliar_modelo [modelo]`
 - `.venv\Scripts\python -m scripts.preparar_banco` (idempotente; refaz permissões)
@@ -87,36 +92,58 @@ Todo texto terminado precisa fechar a linha: a animação seguinte redesenha a l
 apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` para isso).
 
 ## Chat pela web
-- `app/web.py` (biblioteca padrão) escuta só em `127.0.0.1:8050`, entrega a tela e responde em
-  linhas JSON (etapa, sql, aviso, texto, fim, memoria, erro). Reaproveita `chat.responder`.
+- Reescrito em FastAPI + Vue 3 em 22/12/2026 (pedido do usuário). Uma tentativa anterior está nas
+  branches `migracao-vue-fastapi` dos dois repositórios: não foi usada; não apagar sem perguntar.
+- `app/api` escuta só em `127.0.0.1:8050`, entrega `dist/` e responde em linhas JSON (etapa, sql,
+  aviso, texto, fim, memoria, erro). Reaproveita `chat.responder`, que roda numa thread; se a pessoa
+  para ou fecha a aba, o modelo também para. `/docs` do FastAPI fica desligado de propósito.
+- Permissão nas rotas: `SessaoAtual` e `SessaoDoAdministrador` (`sessoes.py`). Rota nova usa uma delas.
+  Só `/api/eu` responde 200 com `null` sem login: um 401 ali aparecia como erro no console.
 - Login por **e-mail** e senha (pedido do usuário, 21/12/2026); o banco guarda só o hash (scrypt
   com sal; SHA-256 nas contas antigas). Contas antigas com nome simples (`camila`) continuam
   entrando até ganharem e-mail (`usuarios.bat unir camila EMAIL`). Conta nova: convite
   (`usuarios.bat convite`, 1 pessoa, 7 dias) ou `usuarios.bat criar EMAIL`. **Nunca abrir
   cadastro sem convite**: o link é público. Dados de conta: ver "Segurança" (comando `/usuario`
-  e o botão Senha). `oraculo_app` não remove usuário nem cria convite. 5 senhas erradas
+  e Trocar senha, no menu da conta). `oraculo_app` não remove usuário nem cria convite. 5 senhas erradas
   bloqueiam o nome por 5 min (qualquer um pode provocar isso). Sessões ficam na memória do
   servidor (12 h). Memória por usuário (`armazem.como`).
-- Na tela, todo texto entra por `textContent` e a CSP só permite arquivos próprios: não usar
-  CDN, fonte externa nem `style=""` no HTML.
+- Na tela, nunca usar `v-html`; a CSP só permite arquivos próprios: não usar CDN, fonte externa
+  nem `style=""` no HTML (o `:style` do Vue funciona).
 - Visual (redesenho pedido pelo usuário em 21/12/2026; a pixel art foi aposentada): céu escuro
-  violeta com névoa, fagulhas e grão, vidro fosco, fonte do sistema (Segoe UI; nenhuma fonte
-  baixada). A **alma** (`alma.js`) é uma íris em SVG que respira, olha para o mouse e muda com o
+  violeta com névoa e estrelas, vidro escuro, fonte do sistema (Segoe UI; nenhuma fonte
+  baixada). A **alma** (`src/alma/`) é uma íris em SVG que respira, olha para o mouse e muda com o
   estado (repouso, ouvindo, pensando, respondendo, lembrando, atenção); fundo em canvas.
-  Intensidade: `AJUSTES` no `alma.js` e `--alma-*` no `estilo.css`. Com movimento reduzido no
+  Em 22/12/2026 o usuário pediu "algo incrível" e, depois, que **não pesasse de forma alguma**: o
+  céu (`ceu.js`) é uma imagem desenhada uma vez por tamanho de tela; só a íris principal se mexe,
+  a 30 quadros por segundo; ondas e pontos de luz (`efeitos.js`) existem por um ou dois segundos.
+  A íris viaja entre as telas (View Transitions, `transicao.js`; só ela é fotografada,
+  senão a página não aceita cliques durante a viagem), borda que acende no mouse (`luz.js`) e texto
+  que acende ao chegar. Intensidade: `AJUSTES` em `src/alma/ajustes.js`. Com movimento reduzido no
   sistema (o Windows do usuário está assim) ela fica só um pouco mais lenta
   (`AJUSTES.calmaReduzida`), **nunca congelada**: congelada parecia travada. O usuário pediu
   movimento mais rápido e mais vida: o olho passeia sozinho quando o mouse para, olha para a
   caixa enquanto a pessoa digita, pisca, e os anéis acompanham o olhar. Com a aba
   escondida, a animação para.
+- **Desempenho é exigência do usuário (22/12/2026): front e back leves.** Placa de vídeo com a conversa
+  aberta: de 12,6% para 0,6% (medida num Chrome de teste). Não voltar atrás: nada de céu animado, de
+  `backdrop-filter`, de animação CSS sem fim (só o cursor e o "pensando", enquanto responde) nem de
+  variável CSS no `html` a cada quadro; no motor da alma, medir tudo antes de mexer. Mudou o visual?
+  Meça de novo.
+- **Nunca `localhost` no código, use `config.ESTE_PC`:** o Windows tenta antes o IPv6, onde o Ollama não
+  escuta, e cada chamada ao modelo perdia 2 s. As medidas de tempo antigas deste arquivo incluem isso.
+- O banco `oraculo` reaproveita até 4 conexões (`armazem.conexao`); abrir uma nova custava 27 ms por
+  consulta. Antes de remover o banco num teste: `armazem.fechar_conexoes()`.
+- O painel é lido logo ao entrar e abre na hora; cada pedido pelo túnel custa cerca de 0,45 s.
+- Conexão pelo túnel: o servidor manda um evento `vivo` a cada 10 s de silêncio (a tela ignora) e só
+  fecha conexão parada depois de 120 s. **O efeito no túnel de verdade não foi medido.**
 - Só sinais reais: selo "Consultou o banco" (evento `sql`), âmbar "Respondendo sem consultar o
   banco" (o `aviso`), "Pesquisou na internet"; clarão dourado quando chega `memoria`.
   **Não há sinal de "veio da memória"** nem data de alteração da alma: não foram inventados.
 - Painel "Núcleo" (alma e memória; o usuário não gostou do primeiro, de grimório, e pediu
   "futurista e orgânico"): seções do `ALMA.md`/`MEMORIA.md` viram fragmentos numa veia de luz
-  (`secoes()` em `js/texto.js`), memórias viram cápsulas que dissolvem ao esquecer, fundo de
+  (`secoes()` em `src/texto.js`), memórias viram cápsulas que dissolvem ao esquecer, fundo de
   membrana. Quando chega o evento `memoria` com o painel aberto, ele recarrega sozinho.
-- Navegação (pedido do usuário, 21/12/2026): trilho fino à esquerda (`js/trilho.js`) com Alma e
+- Navegação (pedido do usuário, 21/12/2026): trilho fino à esquerda (`TrilhoLateral.vue`) com Alma e
   Memória (o painel abre colado nele; clicar de novo fecha) e, embaixo, a inicial da conta, que
   abre Trocar senha e Sair. O topo só tem a marca. No celular o trilho vira gaveta (botão ☰).
 - **Tela de administração** (`/admin`, pedido do usuário em 21/12/2026, "tipo o admin do Django"):
@@ -127,14 +154,19 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
   memória usa `/api/ia/memoria`. Nunca seleciona o hash da senha. Apagar conta: ver
   "Segurança" (`/api/admin/apagar`). Desativar, criar convite e dar papel seguem só no PC (a aba "Só no PC" mostra os comandos).
   "Sessão aberta" é sessão não vencida no servidor, não "online". As conversas não aparecem
-  porque não são guardadas. Testada com testes e fotos com dados de mentira; **não vista no
-  navegador de verdade nem com o banco real.**
+  porque não são guardadas.
 - `/alma`, `/memoria` e `/quieto` são resolvidos na própria tela (abrem o painel; o quieto
   só esconde etapas e detalhes, guardado no navegador); não vão ao servidor.
-- Toda resposta HTTP informa onde termina (tamanho ou pedaços): sem isso o túnel trava.
-- Testada com dados de mentira e fotos no Chrome (computador e 360 px, também sob a CSP).
-  **Não testada com o modelo real, pelo túnel, num celular de verdade nem com mouse e teclado
-  de verdade** (o olhar que segue o mouse e o menu "/" só foram vistos em foto).
+- Testada em 22/12/2026 num Chrome automático (computador e 360 px), com FastAPI e PostgreSQL de
+  verdade, banco descartável e **modelo de mentira**: entrar, convite, perguntar, parar, memória,
+  painel, administração, senha, sair, sem erros no console. O usuário abriu a tela pelo túnel (o
+  servidor respondeu). **Não testadas: a resposta chegando aos poucos pelo túnel, o modelo real e
+  um celular de verdade.**
+- Ler a resposta com `getReader`, nunca `for await`: o Safari de iPhones mais antigos não tem.
+- Depois de `npm run build`, os arquivos mudam de nome; quem estava com a página aberta recarrega
+  sozinho ao abrir a administração (`rotas.js`).
+- Senha: `sessoes.contar_tentativa` conta **antes** de conferir; contar depois deixava tentativas
+  simultâneas furarem o limite de 5.
 
 ## Internet (`app/internet.py`)
 - Com `/web pergunta`, ou sozinho: só quando nada foi consultado no banco,
@@ -186,8 +218,7 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
   arquivo e guarda a versão anterior em `oraculo/versoes_antigas/` (fora do git); memória:
   incluir, trocar (esquece a antiga e grava a nova) e esquecer, pelo `memoria.guardar`. Nada é
   apagado. As anotações aparecem a todos: não ponha nelas o que só o administrador deve ver.
-  Não há registro de **quem** mudou. Testada só no servidor; **a página não foi vista num
-  navegador** (o navegador do ambiente não devolveu imagem nem conteúdo).
+  Não há registro de **quem** mudou.
 - O programa só escreve em `ALMA.md` e `MEMORIA.md` quando o administrador salva pela página Alma. As linhas `- ` do `MEMORIA.md`
   são lidas como anotações; exemplos ficam em `<!-- -->`, sem `- `.
 - Regras fixas (não inventar, somente leitura) ficam no código, não na alma.
@@ -208,7 +239,7 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
 - **Mudar dados de conta** (`app/contas.py`, comando `/usuario`, no terminal e na web; não passa
   pelo modelo, para a senha nova não ir para ele nem para o histórico): cada pessoa muda a própria
   conta (nome de exibição, e-mail); o **administrador** muda a de qualquer um, e só ele redefine
-  a senha de outro (gerada e mostrada uma vez). A própria senha só pelo botão Senha, que pede a
+  a senha de outro (gerada e mostrada uma vez). A própria senha só por Trocar senha (menu da conta), que pede a
   atual. Trocar e-mail leva memória e papéis junto pela função `trocar_email` do banco `oraculo`
   (`SECURITY DEFINER`; só `oraculo_app` executa). **Papéis** (quem é administrador) só se
   concedem no PC: `usuarios.bat permitir`; nem o administrador promove alguém pelo chat.
@@ -270,6 +301,10 @@ sem acesso à função de trocar e-mail). **Não testado:** o comando `/usuario`
 tela com teclado e navegador de verdade (só testes automáticos e servidor); a tela web com o
 campo de e-mail. A conta do usuário foi criada com `@gmail.com` (ele digitou
 "gmai.com", um erro de digitação evidente).
+
+Migração e revisão (22/12/2026): 127 testes do servidor e 8 da tela passam. O terminal foi aberto num
+console escondido, com teclas simuladas e modelo de mentira (pergunta, memória, `/alma`, `sair`); a
+etapa do instalador que monta a tela e o `npm run dev` também foram testados. **Falta o modelo real.**
 
 ## Próximos passos
 1. Testar o chat com o modelo real; anotar perguntas que o usuário quer que funcionem.

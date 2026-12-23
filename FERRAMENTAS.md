@@ -5,6 +5,7 @@
 |---|---|---|---|---|
 | Python | 3.14.6 | linguagem do projeto | instalado no Windows (já existia) | PSF |
 | Ollama | 0.40.25 | roda o modelo de IA | `%LOCALAPPDATA%\Programs\Ollama` | MIT |
+| Node.js | 24.17.0 | montar a tela web (não é usado depois de montada) | instalado no Windows (já existia) | MIT |
 | PostgreSQL (portátil, EDB) | 15.20 | banco de dados | `E:\llm\postgres` | PostgreSQL License |
 
 ## Bibliotecas Python (em `E:\llm\.venv`, listadas no `requirements.txt`)
@@ -15,6 +16,12 @@
 | prompt_toolkit | 3.0.53 | a caixa de texto e a barra de situação | BSD |
 | wcwidth | 0.9.6 | largura dos caracteres (vem com o prompt_toolkit) | MIT |
 | tzdata | 2026.6 | fusos horários (vem junto com o psycopg) | Apache 2.0 |
+| fastapi | 0.168.4 | os endereços da web e a conferência do que chega | MIT |
+| uvicorn | 0.58.0 | o programa que escuta a porta e entrega os pedidos ao FastAPI | BSD |
+
+Vêm junto com o FastAPI e o uvicorn, com a versão fixada no `requirements.txt`: annotated-doc,
+annotated-types, anyio, click, colorama, h11, idna, opentelemetry-api, pydantic, pydantic_core,
+starlette, typing-inspection e typing_extensions.
 
 `.venv` é um "ambiente virtual": uma pasta com as bibliotecas só deste projeto.
 
@@ -38,8 +45,15 @@ Da biblioteca padrão do Python (sem instalar): `json`, `urllib`, `http.client`,
 As senhas geradas ficam em `E:\llm\.env`.
 
 ## Tela web (em `E:\Frontend Oraculo`)
-Sem bibliotecas nem fontes baixadas: usa a fonte do sistema (Segoe UI no Windows) e só
-JavaScript puro (`chat.js`, `alma.js`). A antiga fonte VT323 (`fonte.ttf`) não é mais servida.
+| Biblioteca | Versão | Para quê | Licença |
+|---|---|---|---|
+| vue | 3.5.48 | a tela, dividida em peças | MIT |
+| vue-router | 5.7.6 | os endereços `/` e `/admin` | MIT |
+| vite | 8.4.5 | monta a tela em `dist/` (só para programar) | MIT |
+| @vitejs/plugin-vue | 6.1.2 | ensina o Vite a ler arquivos `.vue` (só para programar) | MIT |
+
+As versões exatas ficam no `package-lock.json`. Nenhuma fonte é baixada (usa a Segoe UI do
+Windows) e nada vem de outro site: os efeitos (íris, névoa, fagulhas) são código próprio.
 
 ## Serviço externo
 [Tavily](https://tavily.com): busca na internet do comando `/web` (1.000 buscas grátis por
@@ -55,6 +69,7 @@ sem chave.
   (comando `oraculo`).
 
 ## Para remover
-1. Rodar `parar.bat` e apagar a pasta `E:\llm` (leva o PostgreSQL, os bancos e as bibliotecas).
+1. Rodar `parar.bat` e apagar a pasta `E:\llm` (leva o PostgreSQL, os bancos e as bibliotecas) e a pasta
+   `E:\Frontend Oraculo`.
 2. Desinstalar o Ollama pelo Windows e conferir se `C:\Users\luizh\.ollama` foi apagada.
 3. Apagar o atalho `%LOCALAPPDATA%\Microsoft\WindowsApps\oraculo.cmd`.

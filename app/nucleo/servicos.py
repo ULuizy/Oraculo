@@ -5,7 +5,8 @@ import subprocess
 import time
 from pathlib import Path
 
-from app import config, modelo
+from app import config
+from app.nucleo import modelo
 
 APLICATIVO_OLLAMA = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/Ollama/ollama app.exe"
 ESPERA_DO_OLLAMA = 30  # segundos
@@ -47,3 +48,13 @@ def ligar_ollama():
         if time.time() > limite:
             raise OSError("o Ollama não respondeu")
         time.sleep(1)
+
+
+def ligar(avisar):
+    """Liga o que estiver desligado. "avisar(titulo, chamada)" antes de cada etapa."""
+    if not banco_ligado():
+        avisar("Ligando o banco de dados", "ligar_banco()")
+        ligar_banco()
+    if not ollama_ligado():
+        avisar("Abrindo o Ollama", "ligar_ollama()")
+        ligar_ollama()

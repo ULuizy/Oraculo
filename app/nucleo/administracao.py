@@ -5,7 +5,7 @@ Mudar dados usa as funcoes de sempre (contas.mudar, memoria.mudar_item), com as 
 Desativar conta, criar convite e dar papel continuam so no PC (usuarios.bat).
 """
 
-from app import armazem
+from app.nucleo import armazem
 
 SO_NO_PC = (
     ("Criar um convite", "usuarios.bat convite"),

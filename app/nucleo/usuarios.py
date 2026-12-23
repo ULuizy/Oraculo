@@ -13,7 +13,7 @@ import secrets
 
 import psycopg
 
-from app import armazem
+from app.nucleo import armazem
 
 MINIMO_DA_SENHA = 10
 MAXIMO_DA_SENHA = 200

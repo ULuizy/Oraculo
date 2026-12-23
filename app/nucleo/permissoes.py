@@ -11,7 +11,7 @@ Ferramenta nova: crie a Ferramenta, ponha em FERRAMENTAS e confira "pode" antes 
 
 from typing import NamedTuple
 
-from app import armazem
+from app.nucleo import armazem
 
 
 class Ferramenta(NamedTuple):

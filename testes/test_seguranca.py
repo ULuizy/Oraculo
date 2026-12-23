@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from app import administracao, armazem, banco, usuarios
+from app.nucleo import administracao, armazem, banco, usuarios
 from scripts import preparar_banco, preparar_memoria
 from scripts import usuarios as cadastro
 
@@ -121,6 +121,7 @@ class TestaMemoriaNoBanco(unittest.TestCase):
 
     @staticmethod
     def _remover():
+        armazem.fechar_conexoes()
         with preparar_banco.conectar_admin("postgres") as conexao:
             conexao.execute(f"DROP DATABASE {BANCO_DE_TESTE}")
 
@@ -147,6 +148,24 @@ class TestaMemoriaNoBanco(unittest.TestCase):
             with self.subTest(sql=sql), self.assertRaises(banco.ERRO_DE_CONSULTA):
                 with banco.conectar(*conexao) as aberta:
                     aberta.execute(sql)
+
+    def test_reaproveita_a_conexao_e_se_recupera_se_o_banco_reiniciar(self):
+        def numero():
+            with armazem.conexao() as aberta:
+                return aberta.info.backend_pid
+
+        primeira = numero()
+        self.assertEqual(numero(), primeira)
+        with preparar_banco.conectar_admin("postgres") as conexao:
+            conexao.execute("SELECT pg_terminate_backend(%s, 2000)", (primeira,))
+        self.assertNotEqual(numero(), primeira)
+
+    def test_erro_no_meio_nao_grava_nada(self):
+        with self.assertRaises(ZeroDivisionError), armazem.conexao() as aberta:
+            aberta.execute("INSERT INTO lembrancas (usuario, tipo, texto) VALUES ('ana', 'fato', 'pela metade')")
+            raise ZeroDivisionError
+        with mock.patch.object(armazem, "dono", return_value="ana"):
+            self.assertEqual(armazem.listar(historico=True), [])
 
     def test_convite_cria_uma_conta_so(self):
         convite = cadastro.convidar()

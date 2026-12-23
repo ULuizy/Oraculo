@@ -1,22 +1,28 @@
-"""Testa o servidor web de verdade (HTTP), com modelo, banco e usuarios de mentira."""
+"""Testa a API de verdade (HTTP, no uvicorn), com modelo, banco e usuarios de mentira."""
 
 import collections
 import json
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
 from unittest import mock
 
-from app import administracao, armazem, banco, chat, config, internet, memoria, modelo, usuarios, web
+import uvicorn
+
+from app import config
+from app.api import aplicacao, protecao, sessoes, transmissao
+from app.api.rotas import conversa
+from app.nucleo import administracao, armazem, banco, chat, internet, memoria, modelo, usuarios
 from testes.test_fluxo import ArmazemDeMentira
 
 SENHA = "senha-de-teste"
 
 
-class TestaWeb(unittest.TestCase):
+class TestaApi(unittest.TestCase):
     def setUp(self):
         self.senhas = {"ana@exemplo.com": usuarios.hash_da_senha(SENHA)}
         self.apelidos = {"ana@exemplo.com": "Ana"}
@@ -25,17 +31,18 @@ class TestaWeb(unittest.TestCase):
         self.addCleanup(pasta.cleanup)
         Path(pasta.name, "index.html").write_text("<p>tela</p>", encoding="utf-8")
 
-        self._trocar(config, "PASTA_DO_FRONT", new=Path(pasta.name))
+        Path(pasta.name, "assets").mkdir()
+        Path(pasta.name, "assets", "tela.js").write_text("export {}", encoding="utf-8")
+        self._trocar(config, "PASTA_DA_TELA", new=Path(pasta.name))
         Path(pasta.name, "ALMA.md").write_text("Alma do projeto.", encoding="utf-8")
         self._trocar(memoria, "ARQUIVO_ALMA", new=Path(pasta.name, "ALMA.md"))
         self._trocar(memoria, "ARQUIVO_MEMORIA", new=Path(pasta.name, "MEMORIA.md"))
         self._trocar(memoria, "PASTA_DAS_VERSOES", new=Path(pasta.name, "antigas"))
         self._trocar(usuarios, "hash_guardado", new=self.senhas.get)
         self._trocar(usuarios, "apelido", new=self.apelidos.get)
-        self._trocar(web, "ESPERA_APOS_SENHA_ERRADA", new=0)
-        self._trocar(web, "SESSOES", new={})
-        self._trocar(web, "SENHAS_ERRADAS", new={})
-        self._trocar(web.Pedido, "log_message")
+        self._trocar(sessoes, "ESPERA_APOS_SENHA_ERRADA", new=0)
+        self._trocar(sessoes, "SESSOES", new={})
+        self._trocar(sessoes, "SENHAS_ERRADAS", new={})
         self._trocar(armazem, "listar", new=self._listar)
         self._trocar(modelo, "esta_carregado", return_value=True)
         self._trocar(memoria, "aprender", return_value=["guardei: Gosta de resumo"])
@@ -47,11 +54,22 @@ class TestaWeb(unittest.TestCase):
         self._trocar(armazem, "papeis", return_value=[])
         self._trocar(armazem, "conta", return_value=("ana@exemplo.com", "Ana"))
 
-        servidor = web.Servidor(("127.0.0.1", 0), web.Pedido)
-        self.addCleanup(servidor.server_close)
-        self.addCleanup(servidor.shutdown)
-        threading.Thread(target=servidor.serve_forever, daemon=True).start()
-        self.endereco = f"http://127.0.0.1:{servidor.server_port}"
+        self.endereco = self._ligar_servidor()
+
+    def _ligar_servidor(self):
+        servidor = uvicorn.Server(uvicorn.Config(aplicacao.criar(), port=0, log_level="error"))
+        linha = threading.Thread(target=servidor.run, daemon=True)
+        linha.start()
+        self.addCleanup(linha.join)
+        self.addCleanup(setattr, servidor, "should_exit", True)
+        self.esperar(lambda: servidor.started)
+        return f"http://127.0.0.1:{servidor.servers[0].sockets[0].getsockname()[1]}"
+
+    def esperar(self, condicao):
+        limite = time.time() + 5
+        while not condicao():
+            self.assertLess(time.time(), limite, "demorou demais")
+            time.sleep(0.01)
 
     def _trocar(self, alvo, nome, **opcoes):
         troca = mock.patch.object(alvo, nome, **opcoes)
@@ -92,19 +110,38 @@ class TestaWeb(unittest.TestCase):
     def cookie(self):
         return self.entrar()[1].split(";")[0]
 
+    def quem_entrou(self, cookie):
+        dados = json.loads(self.pedir("/api/eu", cookie=cookie)[2])
+        return dados and dados["usuario"]
+
     def test_sem_login_nao_conversa(self):
-        for caminho, corpo in (("/api/eu", None), ("/api/perguntar", {"pergunta": "oi"})):
-            with self.subTest(caminho=caminho):
-                self.assertEqual(self.pedir(caminho, corpo)[0], 401)
+        self.assertEqual(self.pedir("/api/perguntar", {"pergunta": "oi"})[0], 401)
+        self.assertEqual(self.pedir("/api/eu")[::2], (200, "null"))  # abrir a pagina nao e erro
 
     def test_recusa_senha_errada_e_usuario_que_nao_existe(self):
         self.assertEqual(self.entrar("errada"), (401, ""))
         self.assertEqual(self.entrar(nome="intruso"), (401, ""))
 
     def test_bloqueia_depois_de_muitas_senhas_erradas(self):
-        for _ in range(web.MAXIMO_DE_SENHAS_ERRADAS):
+        for _ in range(sessoes.MAXIMO_DE_SENHAS_ERRADAS):
             self.assertEqual(self.entrar("errada")[0], 401)
         self.assertEqual(self.entrar()[0], 429)  # nem a certa entra durante o bloqueio
+
+    def test_senhas_erradas_ao_mesmo_tempo_nao_escapam_do_bloqueio(self):
+        conferidas = []
+
+        def conferir(nome, senha):
+            conferidas.append(senha)
+            time.sleep(0.2)  # todas as tentativas chegam antes de a primeira terminar
+
+        self._trocar(usuarios, "conferir", new=conferir)
+        tentativas = [threading.Thread(target=self.pedir, args=(
+            "/api/entrar", {"nome": "ana@exemplo.com", "senha": "errada"})) for _ in range(12)]
+        for tentativa in tentativas:
+            tentativa.start()
+        for tentativa in tentativas:
+            tentativa.join()
+        self.assertEqual(len(conferidas), sessoes.MAXIMO_DE_SENHAS_ERRADAS)
 
     def test_criar_conta_ja_entra(self):
         def cadastrar(nome, senha, convite):
@@ -119,7 +156,7 @@ class TestaWeb(unittest.TestCase):
         self.assertEqual((status, json.loads(texto)), (400, {"erro": "Convite inválido."}))
         status, cabecalhos, _ = self.pedir("/api/cadastrar", {**conta, "convite": "bom"})
         cookie = cabecalhos["Set-Cookie"].split(";")[0]
-        self.assertEqual((status, self.pedir("/api/eu", cookie=cookie)[0]), (200, 200))
+        self.assertEqual((status, self.quem_entrou(cookie)), (200, "bia@exemplo.com"))
 
     def test_troca_a_senha_sem_derrubar_a_propria_sessao(self):
         def trocar_senha(nome, atual, nova):
@@ -135,22 +172,22 @@ class TestaWeb(unittest.TestCase):
         errada = {"atual": "x", "nova": "outra senha longa"}
         self.assertEqual(self.pedir("/api/senha", errada, cookie)[0], 400)
         certa = {**errada, "atual": SENHA}
-        for _ in range(web.MAXIMO_DE_SENHAS_ERRADAS):  # senha nova fraca nao bloqueia
+        for _ in range(sessoes.MAXIMO_DE_SENHAS_ERRADAS):  # senha nova fraca nao bloqueia
             self.assertEqual(self.pedir("/api/senha", {**certa, "nova": "curta"}, cookie)[0], 400)
         self.assertEqual(self.pedir("/api/senha", certa)[0], 401)  # sem sessao
         self.assertEqual(self.pedir("/api/senha", certa, cookie)[0], 200)
-        self.assertEqual(self.pedir("/api/eu", cookie=cookie)[0], 200)
-        self.assertEqual(self.pedir("/api/eu", cookie=outro_aparelho)[0], 401)
+        self.assertEqual(self.quem_entrou(cookie), "ana@exemplo.com")
+        self.assertIsNone(self.quem_entrou(outro_aparelho))
 
     def test_chama_a_pessoa_pelo_apelido(self):
         _, _, texto = self.pedir("/api/entrar", {"nome": "ana@exemplo.com", "senha": SENHA})
-        self.assertEqual(json.loads(texto), {"nome": "Ana", "saudacao": web.SAUDACAO.format(", Ana"),
+        self.assertEqual(json.loads(texto), {"usuario": "ana@exemplo.com", "nome": "Ana", "saudacao": sessoes.SAUDACAO.format(", Ana"),
                                              "administrador": False})
 
     def test_sem_apelido_mostra_o_e_mail_e_cumprimenta_sem_nome(self):
         self.apelidos.clear()
         _, _, texto = self.pedir("/api/entrar", {"nome": "ana@exemplo.com", "senha": SENHA})
-        self.assertEqual(json.loads(texto), {"nome": "ana@exemplo.com", "saudacao": web.SAUDACAO.format(""),
+        self.assertEqual(json.loads(texto), {"usuario": "ana@exemplo.com", "nome": "ana@exemplo.com", "saudacao": sessoes.SAUDACAO.format(""),
                                              "administrador": False})
 
     def test_administrador_usa_o_comando_na_web_sem_chamar_o_modelo(self):
@@ -164,7 +201,7 @@ class TestaWeb(unittest.TestCase):
         (conta, nova), = redefinidas
         self.assertEqual((status, conta, [e["tipo"] for e in eventos]), (200, "bia@exemplo.com", ["texto", "fim"]))
         self.assertIn(nova, eventos[0]["texto"])
-        (sessao_aberta,) = web.SESSOES.values()
+        (sessao_aberta,) = sessoes.SESSOES.values()
         self.assertNotIn(nova, str(sessao_aberta.historico))
 
     def test_quem_nao_e_administrador_nao_mexe_na_conta_de_outro_pela_web(self):
@@ -301,8 +338,8 @@ class TestaWeb(unittest.TestCase):
         self.senhas["ana.nova@exemplo.com"] = self.senhas["ana@exemplo.com"]  # o que o banco faria
         self.admin("/mudar", {"usuario": "ana@exemplo.com", "campo": "email", "valor": "ana.nova@exemplo.com"}, cookie)
         del self.senhas["ana@exemplo.com"]
-        self.assertEqual(self.pedir("/api/eu", cookie=cookie)[0], 200)
-        (sessao,) = web.SESSOES.values()
+        self.assertEqual(self.quem_entrou(cookie), "ana.nova@exemplo.com")
+        (sessao,) = sessoes.SESSOES.values()
         self.assertEqual(sessao.usuario, "ana.nova@exemplo.com")
 
     def test_administrador_apaga_conta_so_com_o_e_mail_digitado(self):
@@ -321,7 +358,7 @@ class TestaWeb(unittest.TestCase):
                                     sessao_da_bia)[0], 403)  # pessoa comum nao apaga
         status, dados = self.admin("/apagar", {"usuario": "bia@exemplo.com", "confirmacao": " Bia@Exemplo.com "}, cookie)
         self.assertEqual((status, dados, apagadas), (200, {"apagada": "bia@exemplo.com"}, ["bia@exemplo.com"]))
-        self.assertNotIn("bia@exemplo.com", {sessao.usuario for sessao in web.SESSOES.values()})
+        self.assertNotIn("bia@exemplo.com", {sessao.usuario for sessao in sessoes.SESSOES.values()})
 
     def test_nao_apaga_quem_tem_papel(self):
         self.usar_administracao()
@@ -336,7 +373,7 @@ class TestaWeb(unittest.TestCase):
         status, cookie = self.entrar()
         self.assertEqual(status, 200)
         self.assertIn("HttpOnly", cookie)
-        self.assertIn("SameSite=Strict", cookie)
+        self.assertIn("samesite=strict", cookie.lower())
 
     def test_responde_aos_eventos_com_a_memoria_de_quem_entrou(self):
         status, _, texto = self.pedir("/api/perguntar", {"pergunta": "quantos?"}, self.cookie())
@@ -350,17 +387,21 @@ class TestaWeb(unittest.TestCase):
     def test_trocar_a_senha_ou_sair_encerra_a_sessao(self):
         cookie = self.cookie()
         self.senhas["ana@exemplo.com"] = usuarios.hash_da_senha("outra")
-        self.assertEqual(self.pedir("/api/eu", cookie=cookie)[0], 401)
+        self.assertIsNone(self.quem_entrou(cookie))
         self.senhas["ana@exemplo.com"] = usuarios.hash_da_senha(SENHA)
         cookie = self.cookie()
         self.pedir("/api/sair", {}, cookie)
-        self.assertEqual(self.pedir("/api/eu", cookie=cookie)[0], 401)
+        self.assertIsNone(self.quem_entrou(cookie))
 
     def test_entrega_so_os_arquivos_da_tela(self):
         status, cabecalhos, texto = self.pedir("/")
         self.assertEqual((status, texto), (200, "<p>tela</p>"))
         self.assertIn("default-src 'self'", cabecalhos["Content-Security-Policy"])
-        for caminho in ("/.env", "/../.env", "/app/web.py", "/%2e%2e/LLM/.env"):
+        self.assertEqual(self.pedir("/admin")[2], "<p>tela</p>")  # a mesma pagina; o Vue decide
+        _, cabecalhos, _ = self.pedir("/assets/tela.js")
+        self.assertIn("text/javascript", cabecalhos["Content-Type"])
+        for caminho in ("/.env", "/../.env", "/docs", "/openapi.json", "/assets/../ALMA.md",
+                        "/assets/%2e%2e/ALMA.md", "/assets/..%5cALMA.md", "/app/config.py", "/%2e%2e/LLM/.env"):
             with self.subTest(caminho=caminho):
                 self.assertEqual(self.pedir(caminho)[0], 404)
 
@@ -376,8 +417,8 @@ class TestaWeb(unittest.TestCase):
 
     def test_recusa_pedido_grande_vazio_ou_que_nao_e_json(self):
         cookie = self.cookie()
-        grande = {"pergunta": "x" * web.MAXIMO_DO_CORPO}
-        longa = {"pergunta": "x" * (web.MAXIMO_DA_PERGUNTA + 1)}
+        grande = {"pergunta": "x" * protecao.MAXIMO_DO_CORPO}
+        longa = {"pergunta": "x" * (conversa.MAXIMO_DA_PERGUNTA + 1)}
         self.assertEqual(self.pedir("/api/perguntar", grande, cookie)[0], 413)
         self.assertEqual(self.pedir("/api/perguntar", longa, cookie)[0], 400)
         self.assertEqual(self.pedir("/api/perguntar", {"pergunta": " "}, cookie)[0], 400)
@@ -388,15 +429,68 @@ class TestaWeb(unittest.TestCase):
         with mock.patch.object(modelo, "perguntar", side_effect=modelo.ErroModelo("fechado")):
             texto = self.pedir("/api/perguntar", {"pergunta": "oi"}, cookie)[2]
         self.assertIn('"tipo": "erro", "texto": "fechado"', texto)
-        self.assertFalse(web.MODELO_OCUPADO.locked())
+        self.assertFalse(transmissao.MODELO_OCUPADO.locked())
 
     def test_parar_no_navegador_libera_o_modelo(self):
-        def enviar(tipo, texto):
-            raise web.Desconectou
+        """A pessoa fecha a pagina no meio: o modelo para no pedaco seguinte."""
+        parou = threading.Event()
 
-        with self.assertRaises(web.Desconectou):
-            web.atender(web.Sessao("ana", "x"), "oi", enviar)
-        self.assertFalse(web.MODELO_OCUPADO.locked())
+        def sem_fim(instrucoes, pergunta, formato=None, ao_receber=None, **_):
+            if not ao_receber:
+                return self._modelo(instrucoes, pergunta, formato)
+            try:
+                while True:
+                    ao_receber("mais ")
+                    time.sleep(0.01)
+            finally:
+                parou.set()
+
+        self._trocar(modelo, "perguntar", new=sem_fim)
+        pedido = urllib.request.Request(
+            self.endereco + "/api/perguntar", data=b'{"pergunta": "conte"}',
+            headers={"Content-Type": "application/json", "Cookie": self.cookie()})
+        with urllib.request.urlopen(pedido, timeout=10) as resposta:
+            while b'"texto": "mais "' not in resposta.readline():
+                pass
+            self.assertTrue(transmissao.MODELO_OCUPADO.locked())
+        self.assertTrue(parou.wait(5))
+        self.esperar(lambda: not transmissao.MODELO_OCUPADO.locked())
+        # a pergunta interrompida continua na conversa, para "continue" fazer sentido
+        (sessao,) = sessoes.SESSOES.values()
+        self.assertEqual([fala["content"] for fala in sessao.historico[-2:]],
+                         ["conte", chat.INTERROMPIDA])
+
+    def test_manda_sinal_de_vida_enquanto_o_modelo_pensa(self):
+        """O tunel derruba conexao calada; o sinal nao pode estragar a resposta."""
+        self._trocar(transmissao, "SINAL_DE_VIDA", new=0.02)
+
+        def devagar(*argumentos, **opcoes):
+            time.sleep(0.1)
+            return self._modelo(*argumentos, **opcoes)
+
+        self._trocar(modelo, "perguntar", new=devagar)
+        texto = self.pedir("/api/perguntar", {"pergunta": "oi"}, self.cookie())[2]
+        tipos = [json.loads(linha)["tipo"] for linha in texto.splitlines()]
+        self.assertIn("vivo", tipos)
+        self.assertEqual(tipos.count("fim"), 1)
+
+    def test_navegador_guarda_so_os_arquivos_que_mudam_de_nome(self):
+        guarda = [self.pedir(caminho)[1]["Cache-Control"] for caminho in ("/assets/tela.js", "/", "/assets/nada.js")]
+        self.assertEqual(guarda, [protecao.GUARDAR, "no-store", "no-store"])
+
+    def test_erro_inesperado_vira_mensagem_e_libera_o_modelo(self):
+        cookie = self.cookie()
+        with mock.patch.object(modelo, "perguntar", side_effect=ZeroDivisionError), \
+                mock.patch.object(transmissao.traceback, "print_exc"):
+            texto = self.pedir("/api/perguntar", {"pergunta": "oi"}, cookie)[2]
+        self.assertEqual(json.loads(texto.splitlines()[-1])["tipo"], "erro")
+        self.assertFalse(transmissao.MODELO_OCUPADO.locked())
+
+    def test_banco_desligado_vira_mensagem(self):
+        self._trocar(usuarios, "hash_guardado", side_effect=banco.ErroBanco("desligado"))
+        with mock.patch.object(aplicacao.traceback, "print_exception"):
+            status, _, texto = self.pedir("/api/entrar", {"nome": "ana@exemplo.com", "senha": SENHA})
+        self.assertEqual((status, json.loads(texto)), (503, {"erro": "O Oráculo está sem o banco agora."}))
 
 
 if __name__ == "__main__":

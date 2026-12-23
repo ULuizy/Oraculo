@@ -9,9 +9,11 @@ import urllib.error
 import urllib.request
 from contextlib import contextmanager
 
+from app import config
+
 MODELO = "gemma4:12b"  # para trocar de modelo, mude esta linha
-ENDERECO = "http://localhost:11434/api/chat"
-ENDERECO_NA_MEMORIA = "http://localhost:11434/api/ps"
+ENDERECO = f"http://{config.ESTE_PC}:11434/api/chat"
+ENDERECO_NA_MEMORIA = f"http://{config.ESTE_PC}:11434/api/ps"
 CONTEXTO = 8192  # quantos tokens o modelo considera de uma vez
 MANTER_CARREGADO = "30m"  # sem uso, o modelo sai da memoria depois deste tempo
 RESERVA_DA_RESPOSTA = 1500  # tokens do contexto deixados livres para o modelo escrever

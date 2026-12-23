@@ -6,7 +6,7 @@ Assim a caixa de texto mostra a situacao sem travar a digitacao.
 import threading
 import time
 
-from app import modelo
+from app.nucleo import modelo
 
 INICIANDO = "iniciando"
 PRONTO = "pronto"

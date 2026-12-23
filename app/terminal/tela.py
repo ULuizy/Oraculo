@@ -86,22 +86,6 @@ def mostrar_abertura(banco):
     print(pintar("  /alma e /memoria mostram quem ele é e o que lembra; /web pesquisa na internet", CINZA))
 
 
-class TelaMuda:
-    """Usada quando ninguem quer ver as etapas (testes e avaliacao)."""
-
-    def passo(self, titulo, chamada):
-        pass
-
-    def concluir(self, info="", falhou=False):
-        pass
-
-    def detalhe(self, texto, sql=False, sempre=False):
-        pass
-
-    def escrever(self, pedaco):
-        pass
-
-
 class Tela:
     """Acompanha UMA pergunta. Crie uma nova a cada pergunta."""
 

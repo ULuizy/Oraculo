@@ -13,7 +13,7 @@ Apagar uma conta, so o administrador e so pela tela de administracao (contas.apa
 import secrets
 from typing import NamedTuple
 
-from app import armazem, banco, permissoes, usuarios
+from app.nucleo import armazem, banco, permissoes, usuarios
 
 COMANDO = "/usuario"
 AJUDA = ("Use: /usuario EMAIL nome NOVO NOME  |  /usuario EMAIL email NOVO@EMAIL  |  "

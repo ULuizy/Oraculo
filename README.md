@@ -1,13 +1,32 @@
 # Chat com banco de dados
 
 Um assistente que conversa em português sobre qualquer assunto e, quando a pergunta pede
-dados da empresa, consulta o banco antes de responder. Roda no próprio computador.
+dados da empresa, consulta o banco antes de responder. Roda no próprio computador, no terminal
+ou pelo navegador.
+
+O servidor é em **Python com FastAPI** (esta pasta) e a tela é em **Vue 3**
+(`E:\Frontend Oraculo`, com README próprio).
 
 ```
 pergunta → precisa do banco?
              não → o modelo responde direto
              sim → escolhe tabelas → escreve o SQL → banco → resposta
 ```
+
+## Sumário
+
+- [Como usar](#como-usar)
+- [Chat pela web](#chat-pela-web)
+- [Pesquisar na internet](#pesquisar-na-internet)
+- [Instalar em outro PC (Windows)](#instalar-em-outro-pc-windows)
+- [Testes](#testes)
+- [Pastas](#pastas)
+- [Contas e administrador](#contas-e-administrador)
+- [O que o chat pode ler](#o-que-o-chat-pode-ler)
+- [Modelos](#modelos)
+- [Limitações](#limitações)
+- [Como ele entende o banco](#como-ele-entende-o-banco)
+- [Alma e memória](#alma-e-memória)
 
 ## Como usar
 
@@ -28,14 +47,21 @@ dos seus dados. Para ver cada passo da IA, mude `MOSTRAR_PASSOS` para `True` em
 
 ## Chat pela web
 
-A tela fica em `E:\Frontend Oraculo` (fora deste projeto) e o servidor roda neste PC.
+O servidor roda neste PC e entrega a tela, que fica em `E:\Frontend Oraculo`. Na primeira vez, e
+sempre que mudar algo na tela, monte-a (precisa do [Node.js](https://nodejs.org)):
+
+```
+cd "E:\Frontend Oraculo"
+npm install
+npm run build
+```
 
 1. Dê acesso a alguém de um destes jeitos:
    - `usuarios.bat convite`: a pessoa clica em **Criar conta** na tela e escolhe e-mail e senha
      (10 caracteres ou mais). Cada convite serve para uma pessoa e vale 7 dias.
    - `usuarios.bat criar ana@empresa.com`: você cria; a senha aparece **uma vez**.
 
-   O login é o **e-mail**. Cada um troca a própria senha no botão **Senha** (o nome de exibição, com
+   O login é o **e-mail**. Cada um troca a própria senha em **Trocar senha**, no menu da conta (o nome de exibição, com
    `/usuario eu nome ...`). Esqueceu a senha? Rode
    `usuarios.bat criar EMAIL` para gerar outra. `usuarios.bat listar` mostra quem existe e
    `usuarios.bat remover EMAIL` tira o acesso na hora. Depois de 5 senhas erradas seguidas, o
@@ -72,14 +98,15 @@ numa linha do arquivo `.env`: `TAVILY_API_KEY=sua_chave`.
 
 Faça à mão, uma vez:
 1. Instale o [Python](https://www.python.org/downloads/) (marque *Add python.exe to PATH*) e o
-   [Ollama](https://ollama.com/download).
-2. Copie a pasta do projeto.
+   [Ollama](https://ollama.com/download). Para o chat pela web, também o
+   [Node.js](https://nodejs.org).
+2. Copie a pasta do projeto e, ao lado dela, a pasta `Frontend Oraculo`.
 3. Extraia o PostgreSQL 15 portátil (zip da EDB) em `postgres\pgsql`.
 4. Copie o dump para `dados\dump_homologacao.sql.gz` (tem dados da empresa: transfira com
    cuidado).
 
 Depois dê dois cliques em `instalar.bat`. Ele monta a `.venv`, instala as bibliotecas, baixa o
-modelo, restaura o banco, aplica as permissões e cria o comando `oraculo`. Se faltar algo, ele
+modelo, restaura o banco, aplica as permissões, monta a tela web e cria o comando `oraculo`. Se faltar algo, ele
 diz o quê; pode rodar quantas vezes precisar.
 
 Só para avaliar modelos, crie também o banco de exemplo:
@@ -92,6 +119,7 @@ Versões e licenças: [FERRAMENTAS.md](FERRAMENTAS.md).
 | Comando (em `E:\llm`) | O que faz | Precisa de |
 |---|---|---|
 | `.venv\Scripts\python -m unittest` | testa o código e as travas do banco (cria e remove o banco `oraculo_teste`) | PostgreSQL, só para as travas |
+| `npm test`, em `E:\Frontend Oraculo` | testa o texto formatado da tela | Node.js |
 | `.venv\Scripts\python -m testes.avaliar_modelo` | 14 perguntas sobre o banco `loja` | Ollama e PostgreSQL |
 | `.venv\Scripts\python -m testes.avaliar_modelo gemma4:12b` | o mesmo com outro modelo | idem |
 
@@ -99,7 +127,10 @@ Versões e licenças: [FERRAMENTAS.md](FERRAMENTAS.md).
 
 | Pasta | Conteúdo |
 |---|---|
-| `app/` | o chat: `chat.py` (fluxo), `modelo.py` (IA), `banco.py`, `memoria.py`, `armazem.py`, `tela.py`, `config.py` |
+| `app/config.py` | as configurações |
+| `app/nucleo/` | o que o Oráculo sabe fazer, igual no terminal e na web: `chat.py` (fluxo), `modelo.py` (IA), `banco.py`, `internet.py`, `memoria.py`, contas e permissões |
+| `app/terminal/` | o chat no terminal |
+| `app/api/` | o servidor web (FastAPI): `rotas/` (os endereços), `sessoes.py` (quem entrou), `esquemas.py` (o que cada pedido precisa ter), `transmissao.py` (a resposta chegando aos poucos), `protecao.py` |
 | `scripts/` | instalar e preparar os bancos (real, memória e exemplo) |
 | `testes/` | testes do código, das travas e avaliação do modelo |
 | `dados/` | dump, bancos e relatório de acesso (dados sensíveis) |
@@ -111,8 +142,8 @@ O que vale aqui é só para o banco do próprio Oráculo (contas, memória e per
 da empresa o Oráculo só lê: nunca altera.**
 
 **Regras**
-- **Apagar: ninguém, nem o administrador.** Tirar o acesso de alguém só marca a conta como
-  removida (`usuarios.bat remover`), sem apagar nada.
+- **Apagar: só uma conta inteira, só o administrador e só pela tela de administração.** Não tem
+  volta. Tirar o acesso (`usuarios.bat remover`) só marca a conta como desativada, sem apagar nada.
 - Cada pessoa muda a **própria** conta: nome de exibição, e-mail e senha.
 - O **administrador** muda a conta de **qualquer** pessoa: nome, e-mail e senha (a senha nova é
   gerada e mostrada uma vez).
@@ -129,7 +160,7 @@ da empresa o Oráculo só lê: nunca altera.**
 /usuario ana@exemplo.com senha              só administrador: gera uma senha nova e mostra uma vez
 ```
 
-A sua própria senha você troca no botão **Senha** da tela, que pede a senha atual. Depois de
+A sua própria senha você troca no menu da conta, na tela web, que pede a senha atual. Depois de
 mudar o e-mail, entre de novo com o novo.
 
 **Pelo PC** (`usuarios.bat`)
@@ -187,7 +218,8 @@ saem do seu computador e o código precisa ser adaptado.
 
 - O chat abre em uma tela separada: role com a roda do mouse ou PageUp/PageDown. Não há
   barra de rolagem, e arrastar o mouse até a borda não rola a tela sozinho.
-- É um modelo pequeno: não se compara ao GPT, pode inventar respostas e não acessa a internet.
+- É um modelo pequeno: não se compara ao GPT, pode inventar respostas e só usa a internet para
+  pesquisar (com a chave do Tavily).
 - Pode escolher a tabela errada ou escrever uma consulta que roda e responde outra coisa.
 - A conversa fica guardada só enquanto o chat está aberto. Em conversas longas o começo
   deixa de caber no modelo (ele avisa) e as respostas ficam mais lentas.
@@ -206,7 +238,7 @@ começando com `- ` em `oraculo/BANCO.md`, explicando para que ela serve.
 ## Alma e memória
 O jeito de conversar é inspirado no Muse, da Meta: caloroso, direto, um pouco brincalhão e
 com opinião. Na primeira conversa ele se apresenta e pergunta seu nome. Diferente do Muse, ele
-só lê o banco: não age em outros apps, não acessa a internet e não manda avisos.
+só lê o banco: não age em outros apps e não manda avisos.
 
 - `oraculo/ALMA.md`: quem o Oráculo é e como fala. Edite à vontade; vale na próxima pergunta.
   Vale para todas as pessoas. O administrador também pode editá-la pela página **Alma** da

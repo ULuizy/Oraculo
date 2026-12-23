@@ -1,1 +1,1 @@
-"""O chat: fala com o banco (banco.py) e com a LLM (modelo.py)."""
+"""O Oraculo: nucleo/ (as regras), terminal/ e api/ (as duas formas de conversar)."""

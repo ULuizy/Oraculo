@@ -16,7 +16,8 @@ import subprocess
 
 from psycopg import sql
 
-from app import banco, config, servicos
+from app import config
+from app.nucleo import banco, servicos
 
 DUMP = config.RAIZ / "dados" / "dump_homologacao.sql.gz"
 BLOQUEADAS = config.RAIZ / "tabelas_bloqueadas.txt"  # voce edita
@@ -86,7 +87,7 @@ def criar_banco_se_faltar(nome):
 def restaurar(nome):
     """Executa o dump (um texto SQL compactado) dentro do banco."""
     ambiente = {**os.environ, "PGPASSWORD": config.ler_env()["PG_SENHA_ADMIN"]}
-    comando = [config.PG_BIN / "psql", "-h", "localhost", "-p", str(config.PG_PORTA),
+    comando = [config.PG_BIN / "psql", "-h", config.ESTE_PC, "-p", str(config.PG_PORTA),
                "-U", ADMIN, "-d", nome, "-X", "-q"]
     with gzip.open(DUMP, "rb") as dump, LOG_RESTAURACAO.open("wb") as log:
         with subprocess.Popen(

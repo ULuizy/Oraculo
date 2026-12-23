@@ -5,17 +5,18 @@ garante isso e o proprio PostgreSQL (o usuario do app nao tem DELETE).
 """
 
 import getpass
-from collections import namedtuple
+from collections import defaultdict, deque, namedtuple
 from contextlib import contextmanager
 from contextvars import ContextVar
 
 import psycopg
 
-from app import banco
+from app.nucleo import banco
 
 NOME_BANCO = "oraculo"
 USUARIO = "oraculo_app"
 SENHA = "PG_SENHA_APP"  # nome da variavel no .env
+CONEXOES_GUARDADAS = 4  # abertas a espera da proxima consulta; abrir uma nova custa uns 27 ms
 
 Lembranca = namedtuple("Lembranca", "id tipo texto criada_em esquecida_em")
 
@@ -65,12 +66,45 @@ def como(usuario):
         _usuario_da_web.reset(anterior)
 
 
+_guardadas = defaultdict(deque)  # nome do banco -> conexoes livres
+
+
+def _pegar_conexao():
+    """Uma conexao livre que ainda responda (o PostgreSQL pode ter reiniciado), ou uma nova."""
+    livres = _guardadas[NOME_BANCO]
+    while livres:
+        aberta = livres.pop()
+        try:
+            aberta.execute("SELECT 1")
+            return aberta
+        except psycopg.Error:
+            aberta.close()
+    return banco.conectar(NOME_BANCO, USUARIO, SENHA)
+
+
+def fechar_conexoes():
+    """Para poder remover o banco (os testes fazem isso)."""
+    for livres in _guardadas.values():
+        while livres:
+            livres.pop().close()
+
+
 @contextmanager
 def conexao():
     """Uma transacao: grava tudo ao sair, ou nada se der erro."""
     try:
-        with banco.conectar(NOME_BANCO, USUARIO, SENHA) as aberta:
+        aberta = _pegar_conexao()
+        livres = _guardadas[NOME_BANCO]
+        try:
             yield aberta
+            aberta.commit()
+        except BaseException:
+            aberta.close()  # fechar desfaz o que nao foi gravado
+            raise
+        if len(livres) < CONEXOES_GUARDADAS:
+            livres.append(aberta)
+        else:
+            aberta.close()
     except (banco.ErroBanco, psycopg.Error) as erro:
         raise banco.ErroBanco(
             "Não consegui acessar a memória. Ligue o PostgreSQL com o iniciar.bat; "

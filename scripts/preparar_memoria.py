@@ -7,7 +7,7 @@ Para rodar:  .venv\\Scripts\\python -m scripts.preparar_memoria
 
 from psycopg import sql
 
-from app import armazem, servicos
+from app.nucleo import armazem, servicos
 from scripts import preparar_banco as preparo
 
 ESTRUTURA = """

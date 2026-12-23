@@ -17,7 +17,7 @@ import getpass
 import secrets
 import sys
 
-from app import armazem, permissoes, servicos, usuarios
+from app.nucleo import armazem, permissoes, servicos, usuarios
 from scripts import preparar_banco as preparo
 
 DIAS_DO_CONVITE = 7

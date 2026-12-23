@@ -3,7 +3,7 @@
 Para rodar (depois de preparar_banco):  .venv\\Scripts\\python -m scripts.criar_banco
 """
 
-from app import servicos
+from app.nucleo import servicos
 from scripts import preparar_banco as preparo
 
 NOME = "loja"

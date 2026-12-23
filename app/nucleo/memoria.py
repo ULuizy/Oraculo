@@ -13,7 +13,8 @@ import json
 import os
 from datetime import datetime
 
-from app import armazem, config, contas, modelo, permissoes
+from app import config
+from app.nucleo import armazem, contas, modelo, permissoes
 
 ARQUIVO_ALMA = config.RAIZ / "oraculo" / "ALMA.md"
 ARQUIVO_MEMORIA = config.RAIZ / "oraculo" / "MEMORIA.md"

@@ -7,11 +7,15 @@ ARQUIVO_ENV = RAIZ / ".env"
 PG_BIN = RAIZ / "postgres" / "pgsql" / "bin"
 PG_CLUSTER = RAIZ / "dados" / "pg"  # onde o PostgreSQL guarda os dados
 PG_PORTA = 5432
+# nunca "localhost": o Windows tenta antes o IPv6, onde o Ollama nao escuta, e perde 2 s por chamada
+ESTE_PC = "127.0.0.1"
 USUARIO_LEITURA = "chat_leitura"
 # False = modo quieto: aparecem so o SQL, os avisos e a resposta
 MOSTRAR_PASSOS = False
-# chat pela web: a tela fica fora do projeto; o servidor so atende este computador
-PASTA_DO_FRONT = RAIZ.parent / "Frontend Oraculo"
+# chat pela web: a tela (Vue) fica em outro repositorio, ao lado deste; "dist" e a versao montada
+PROJETO_DA_TELA = RAIZ.parent / "Frontend Oraculo"
+PASTA_DA_TELA = PROJETO_DA_TELA / "dist"
+# o servidor so atende este computador
 PORTA_WEB = 8050
 
 

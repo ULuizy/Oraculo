@@ -23,10 +23,11 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 from prompt_toolkit.output import DummyOutput
 
-from app import (area_de_transferencia, armazem, banco, chat, config, contas, internet,
-                 memoria, modelo, monitor, usuarios)
-from app.janela import Conversa, Janela
-from app.tela import Tela, TelaMuda
+from app import config
+from app.nucleo import armazem, banco, chat, contas, internet, memoria, modelo, usuarios
+from app.terminal import area_de_transferencia, conversa, monitor
+from app.terminal.janela import Conversa, Janela
+from app.terminal.tela import Tela
 
 TABELAS = json.dumps({"tabelas": ["produtos"]})
 SEM_TABELAS = json.dumps({"tabelas": []})
@@ -114,7 +115,7 @@ class TestaFluxo(unittest.TestCase):
         self._trocar(modelo, "esta_carregado", return_value=True)
         historico = []
         with modelo_de_mentira(TABELAS, SQL, SQL), contextlib.redirect_stdout(io.StringIO()):
-            chat.atender("quantos?", historico)
+            conversa.atender("quantos?", historico)
         self.assertEqual(historico[0]["content"], "quantos?")
         self.assertIn("coluna x nao existe", historico[1]["content"])
 
@@ -183,7 +184,7 @@ class TestaFluxo(unittest.TestCase):
         self._trocar(memoria, "aprender", return_value=["guardei: Mora em Natal"])
         saida = io.StringIO()
         with contextlib.redirect_stdout(saida):
-            chat.atualizar_memoria("moro em Natal")
+            conversa.atualizar_memoria("moro em Natal")
         self.assertIn("guardei: Mora em Natal", saida.getvalue())
 
     def perguntar_na_janela(self, tabelas, resposta, guardar=(), interromper=False):
@@ -203,11 +204,11 @@ class TestaFluxo(unittest.TestCase):
             return json.dumps({"lembrar": list(guardar), "jeito": [], "esquecer": []})
 
         self._trocar(modelo, "esta_carregado", return_value=True)
-        conversa = Conversa()
+        saida = Conversa()
         with mock.patch.object(modelo, "perguntar", perguntar):
-            with contextlib.redirect_stdout(conversa):
-                chat.atender("?", [])
-        return re.sub("\033\\[[0-9;]*m", "", "\n".join(conversa.linhas))
+            with contextlib.redirect_stdout(saida):
+                conversa.atender("?", [])
+        return re.sub("\033\\[[0-9;]*m", "", "\n".join(saida.linhas))
 
     def test_resposta_continua_na_tela_depois_da_memoria(self):
         for passos in (False, True):
@@ -252,7 +253,7 @@ class TestaFluxo(unittest.TestCase):
         resposta = mock.patch.object(chat, "responder", return_value="resposta")
         with resposta, contextlib.redirect_stdout(io.StringIO()):
             for numero in range(20):
-                chat.atender(f"pergunta {numero}", historico)
+                conversa.atender(f"pergunta {numero}", historico)
         self.assertEqual(len(historico), 40)
         self.assertEqual(historico[0]["content"], "pergunta 0")
 
@@ -355,7 +356,7 @@ class TestaContas(unittest.TestCase):
         self._trocar(chat, "garantir_modelo", side_effect=AssertionError("nao era para usar"))
         historico = []
         with contextlib.redirect_stdout(io.StringIO()) as tela:
-            chat.atender("/usuario bia@exemplo.com senha", historico)
+            conversa.atender("/usuario bia@exemplo.com senha", historico)
         (_, nova), _ = self.senha.call_args
         self.assertIn(nova, tela.getvalue())
         self.assertNotIn(nova, str(historico))
@@ -583,11 +584,11 @@ class TestaMemoria(unittest.TestCase):
     def test_se_apresenta_so_para_quem_ainda_nao_conhece(self):
         historico, saida = [], io.StringIO()
         with contextlib.redirect_stdout(saida):
-            chat.cumprimentar(historico)
+            conversa.cumprimentar(historico)
             memoria.guardar(lembrar=["O nome da pessoa é Ana"])
-            chat.cumprimentar(historico)
+            conversa.cumprimentar(historico)
         self.assertEqual(saida.getvalue().count("eu sou o Oráculo"), 1)
-        self.assertEqual(historico, [{"role": "assistant", "content": chat.SAUDACAO}])
+        self.assertEqual(historico, [{"role": "assistant", "content": conversa.SAUDACAO}])
 
     def test_so_o_bate_papo_usa_temperatura(self):
         with modelo_de_mentira("Oi!") as perguntar:
@@ -605,7 +606,7 @@ class TestaMemoria(unittest.TestCase):
     def test_memoria_com_erro_nao_derruba_o_chat(self):
         saida = io.StringIO()
         with modelo_de_mentira("isto não é json"), contextlib.redirect_stdout(saida):
-            chat.atualizar_memoria("oi")
+            conversa.atualizar_memoria("oi")
         self.assertIn("Não consegui atualizar a memória", saida.getvalue())
 
 
@@ -726,7 +727,7 @@ class TestaModelo(unittest.TestCase):
             modelo.perguntar("x" * (modelo.CONTEXTO * 3), "?")
 
     def test_avisa_quando_o_ollama_esta_fechado(self):
-        with mock.patch.object(modelo, "ENDERECO", "http://localhost:9/api/chat"):
+        with mock.patch.object(modelo, "ENDERECO", "http://127.0.0.1:9/api/chat"):
             with self.assertRaisesRegex(modelo.ErroModelo, "Ollama"):
                 modelo.perguntar("instruções", "pergunta")
 

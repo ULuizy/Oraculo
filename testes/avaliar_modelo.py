@@ -11,7 +11,7 @@ import time
 from datetime import date
 from decimal import Decimal
 
-from app import armazem, banco, chat, memoria, modelo
+from app.nucleo import armazem, banco, chat, memoria, modelo
 
 # (pergunta, resposta esperada). A resposta pode ser:
 #   um valor        -> precisa estar na PRIMEIRA linha do resultado

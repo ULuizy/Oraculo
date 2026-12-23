@@ -1,10 +1,10 @@
-"""Chat no terminal. Conversa sobre qualquer assunto e consulta o banco quando preciso.
+"""O caminho de uma pergunta, igual no terminal e na web.
 
 pergunta -> precisa do banco?  nao -> precisa da internet? sim -> busca -> resposta
                                                            nao -> responde direto
                                sim -> escolhe tabelas -> SQL -> banco -> resposta
 
-Para rodar:  iniciar.bat
+Quem mostra o andamento e a "tela" recebida (veja TelaMuda).
 """
 
 import json
@@ -12,10 +12,7 @@ import re
 from datetime import date, datetime
 from typing import NamedTuple
 
-from app import banco, contas, internet, memoria, modelo, permissoes, servicos
-from app.janela import Janela
-from app.monitor import Monitor
-from app.tela import Tela, TelaMuda, mostrar_abertura
+from app.nucleo import banco, internet, memoria, modelo
 
 TENTATIVAS = 2
 MAXIMO_DE_TABELAS = 5
@@ -25,16 +22,13 @@ MAXIMO_DO_RESULTADO = 12_000  # caracteres de todas as linhas enviadas ao modelo
 # so o bate-papo fica solto; tabelas, SQL, numeros e memoria continuam em 0
 TEMPERATURA_DA_CONVERSA = 0.7
 CONVERSA_GRANDE = "(Atenção: a conversa ficou longa e o começo dela já não cabe no modelo.)"
+INTERROMPIDA = "(resposta interrompida pela pessoa)"  # fica no historico
 CONSULTA_FALHOU = "Não consegui montar a consulta. Tente perguntar de outro jeito."
 DIAS_DA_SEMANA = ("segunda-feira", "terça-feira", "quarta-feira", "quinta-feira",
                   "sexta-feira", "sábado", "domingo")
 COMANDO_DE_INTERNET = "/web"
 MENSAGENS_PARA_A_BUSCA = 2  # anteriores, so as da pessoa, para entender "e o euro?"
 COMO_PESQUISAR = "Escreva o que pesquisar depois de /web. Exemplo: /web cotação do dólar hoje"
-SAUDACAO = (
-    "Oi, eu sou o Oráculo. Antes de tudo: como você se chama e o que você mais quer "
-    "descobrir nos dados? Se preferir, já pode mandar a pergunta."
-)
 
 FORMATO_TABELAS = {
     "type": "object",
@@ -60,11 +54,6 @@ dela, com um comentário seu ou uma pergunta sobre o que ela contou.
 Nada foi consultado: não cite de cabeça números, nomes ou registros da empresa.
 O programa guarda sozinho o que vale lembrar: se pedirem para lembrar ou
 esquecer algo, só confirme em uma frase."""
-# o que a pessoa digita para ver a alma e a memoria do Oraculo
-COMANDOS = {
-    "/alma": lambda: memoria.ler(memoria.ARQUIVO_ALMA),
-    "/memoria": memoria.relatorio,
-}
 
 
 class ConsultaFalhou(Exception):
@@ -77,6 +66,22 @@ class Consulta(NamedTuple):
     linhas: tuple = ()
     cortado: bool = False  # havia mais linhas do que o limite
     erro: str = ""
+
+
+class TelaMuda:
+    """O que uma "tela" precisa ter; esta nao mostra nada (testes e avaliacao)."""
+
+    def passo(self, titulo, chamada):
+        pass
+
+    def concluir(self, info="", falhou=False):
+        pass
+
+    def detalhe(self, texto, sql=False, sempre=False):
+        pass
+
+    def escrever(self, pedaco):
+        pass
 
 
 MUDA = TelaMuda()
@@ -413,14 +418,6 @@ def nota_da_falha(falha):
     return f"{CONSULTA_FALHOU}\nMotivo:\n{falha}"
 
 
-def mostrar(comando):
-    """Mostra o resultado de /alma ou /memoria."""
-    try:
-        print(f"\n{comando() or 'Ainda não há nada guardado.'}")
-    except (banco.ErroBanco, OSError) as erro:
-        print(f"\n{erro}")
-
-
 def guardar_no_historico(historico, pergunta, resposta):
     """A conversa inteira fica guardada ate o chat ser fechado."""
     historico += [
@@ -429,104 +426,8 @@ def guardar_no_historico(historico, pergunta, resposta):
     ]
 
 
-def atender(pergunta, historico):
-    """Responde na tela e guarda a conversa, sem deixar um erro derrubar o chat."""
-    comando = COMANDOS.get(pergunta.lower())
-    if comando:
-        mostrar(comando)
-        return
-    tela = Tela()
-    if contas.eh_comando(pergunta):  # nao passa pelo modelo: a senha nova nao vai para ele
-        resposta = contas.tratar(pergunta)
-        tela.escrever(resposta.mostrar)
-        tela.encerrar()
-        guardar_no_historico(historico, pergunta, resposta.guardar)
-        return
-    try:
-        garantir_modelo(tela)  # ele sai da memoria depois de um tempo parado
-        resposta = responder(pergunta, tela, tuple(historico))
-        tela.encerrar()
-    except (modelo.ErroModelo, banco.ErroBanco, internet.ErroInternet) as erro:
-        resposta = str(erro)
-        tela.encerrar(resposta)
-    except ConsultaFalhou as falha:
-        resposta = nota_da_falha(falha)
-        tela.encerrar(f"IA: {CONSULTA_FALHOU}")
-    except KeyboardInterrupt:  # Ctrl+C durante a resposta so interrompe ela
-        resposta = "(resposta interrompida pela pessoa)"
-        tela.encerrar("(interrompido)")
-    else:
-        guardar_no_historico(historico, pergunta, resposta)
-        atualizar_memoria(pergunta)
-        return
-    # o que deu errado tambem e conversa: "por que nao?" precisa fazer sentido
-    guardar_no_historico(historico, pergunta, resposta)
-
-
-def atualizar_memoria(pergunta):
-    """Depois de responder, guarda o que a pessoa contou."""
-    tela = Tela()
-    try:
-        tela.passo("Vendo o que vale lembrar", "aprender()")
-        mudancas = memoria.aprender(pergunta)
-        tela.concluir(consumo_da_ia())
-        # o que mudou na memoria aparece mesmo no modo quieto
-        tela.detalhe("\n".join(mudancas) or "nada novo", sempre=bool(mudancas))
-    except (modelo.ErroModelo, banco.ErroBanco, OSError, ValueError, KeyError,
-            TypeError) as erro:
-        tela.encerrar(f"Não consegui atualizar a memória: {erro}")
-
-
 def garantir_modelo(tela):
     """Carrega o modelo na memoria, mostrando a etapa, se ele nao estiver la."""
     if not modelo.esta_carregado():
         tela.passo("Carregando o modelo na memória", "carregar()")
         modelo.carregar()
-
-
-def ligar_servicos():
-    """Liga o que estiver desligado, mostrando cada etapa."""
-    tela = Tela()
-    try:
-        if not servicos.banco_ligado():
-            tela.passo("Ligando o banco de dados", "ligar_banco()")
-            servicos.ligar_banco()
-        if not servicos.ollama_ligado():
-            tela.passo("Abrindo o Ollama", "ligar_ollama()")
-            servicos.ligar_ollama()
-        tela.encerrar()
-    except OSError as erro:
-        tela.encerrar(f"Não consegui ligar tudo: {erro}")
-
-
-def cumprimentar(historico):
-    """Na primeira conversa, o Oraculo se apresenta e puxa assunto."""
-    try:
-        if memoria.ja_conhece_a_pessoa():
-            return
-    except banco.ErroBanco as erro:
-        print(f"\n{erro}")
-        return
-    Tela().escrever(SAUDACAO)
-    print()
-    # entra no historico para o modelo entender a resposta da pessoa
-    historico.append({"role": "assistant", "content": SAUDACAO})
-
-
-def main():
-    situacao = Monitor()
-    historico = []
-
-    def preparar():
-        mostrar_abertura(banco.NOME_BANCO)
-        ligar_servicos()
-        mostrar(permissoes.descricao)
-        cumprimentar(historico)
-        situacao.iniciar()  # ja vai carregando o modelo enquanto a pessoa digita
-
-    janela = Janela(modelo.MODELO, situacao, preparar, lambda pergunta: atender(pergunta, historico))
-    janela.abrir()
-
-
-if __name__ == "__main__":
-    main()

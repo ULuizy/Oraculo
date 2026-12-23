@@ -44,7 +44,7 @@ def conectar(nome_banco=None, usuario=config.USUARIO_LEITURA, senha="PG_SENHA_LE
     """Abre uma conexao. "senha" e o NOME da variavel no arquivo .env."""
     try:
         return psycopg.connect(
-            host="localhost",
+            host=config.ESTE_PC,
             port=config.PG_PORTA,
             dbname=nome_banco or NOME_BANCO,
             user=usuario,

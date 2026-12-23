@@ -1,15 +1,17 @@
-"""Prepara o Oraculo neste PC: modelo, banco e o comando "oraculo".
+"""Prepara o Oraculo neste PC: modelo, banco, tela web e o comando "oraculo".
 
 Quem chama e o instalar.bat, depois de montar a .venv. Pode rodar de novo.
 """
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
 import psycopg
 
-from app import config, modelo, servicos
+from app import config
+from app.nucleo import modelo, servicos
 from scripts import preparar_banco, preparar_memoria
 
 OLLAMA = servicos.APLICATIVO_OLLAMA.with_name("ollama.exe")
@@ -36,6 +38,18 @@ def baixar_modelo():
         subprocess.run([OLLAMA, "pull", modelo.MODELO], check=True)
 
 
+def montar_tela():
+    """Instala as bibliotecas da tela web e a monta. Sem ela, o terminal funciona igual."""
+    npm = shutil.which("npm")
+    if not npm or not config.PROJETO_DA_TELA.exists():
+        print(f"Tela web não montada: ela precisa do Node.js (https://nodejs.org) e da pasta "
+              f"{config.PROJETO_DA_TELA}. Depois rode o instalar.bat de novo.")
+        return
+    print("Montando a tela web...", flush=True)
+    for tarefa in (["ci"], ["run", "build"]):
+        subprocess.run([npm, *tarefa], cwd=config.PROJETO_DA_TELA, check=True)
+
+
 def criar_atalho():
     """Cria o comando "oraculo" numa pasta que o Windows ja procura (PATH)."""
     # o chcp vem antes do caminho para pastas com acento funcionarem
@@ -55,7 +69,8 @@ def main():
         baixar_modelo()
         preparar_banco.main()
         preparar_memoria.main()
-        criar_atalho()
+        criar_atalho()  # antes da tela: o terminal funciona mesmo se ela falhar
+        montar_tela()
     except (OSError, subprocess.CalledProcessError, psycopg.Error) as erro:
         raise SystemExit(f"A instalação parou: {erro}\n"
                          "Corrija e rode o instalar.bat de novo.")
