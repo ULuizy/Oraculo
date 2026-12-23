@@ -4,8 +4,12 @@ So a conta Empresa, e so a propria: o numero da empresa nunca vem do pedido. A s
 nunca sai em resposta nenhuma.
 """
 
-from fastapi import APIRouter
+import io
+import zipfile
 
+from fastapi import APIRouter, Response
+
+from app import config
 from app.api import sessoes
 from app.api.esquemas import BancoParaConectar, BancoParaTestar
 from app.api.sessoes import SessaoDoGestor
@@ -13,6 +17,7 @@ from app.nucleo import armazem, conexoes, empresas
 from app.nucleo.conectores import rede
 
 rotas = APIRouter(prefix="/empresa/banco")
+ARQUIVOS_DO_CONECTOR = ("LEIA-ME.md", "conector.py", "bancos.py", "requirements.txt", "Dockerfile", "docker-compose.exemplo.yml", "exemplo.env")
 
 
 def _situacao():
@@ -29,6 +34,19 @@ def ver(sessao: SessaoDoGestor):
 def ver_ip(sessao: SessaoDoGestor):
     """O IP que a empresa libera no provedor. So quando ela pede: a resposta vem de fora."""
     return rede.ip_do_oraculo()
+
+
+@rotas.get("/conector.zip")
+def baixar_conector(sessao: SessaoDoGestor):
+    """O programa que a empresa instala ao lado do banco dela. Sem chave nem senha dentro."""
+    pacote = io.BytesIO()
+    with zipfile.ZipFile(pacote, "w", zipfile.ZIP_DEFLATED) as arquivos:
+        for nome in ARQUIVOS_DO_CONECTOR:
+            # vai para um Linux: sem as quebras de linha do Windows, que estragam o .env
+            texto = (config.RAIZ / "conector" / nome).read_text(encoding="utf-8")
+            arquivos.writestr(f"oraculo-conector/{nome}", texto.encode())
+    return Response(pacote.getvalue(), media_type="application/zip",
+                    headers={"Content-Disposition": 'attachment; filename="oraculo-conector.zip"'})
 
 
 @rotas.post("/testar")

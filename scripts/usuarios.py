@@ -1,4 +1,11 @@
-"""Cria e remove quem pode entrar no chat pela web, e da os papeis. So existe aqui, no PC.
+"""Cria e remove quem pode entrar no chat pela web, e quem administra o Oraculo. So existe aqui, no PC.
+
+Quase tudo daqui tambem se faz na pagina /admin; so o que e do superusuario nao.
+
+usuarios.bat codigo                   cria o codigo do superusuario, ou troca (pede o atual)
+usuarios.bat superusuario EMAIL       cria um superusuario e mostra a senha UMA vez; se ja existe,
+      gera outra senha (pede o codigo). Ele so entra em /admin: o e-mail nao pode ter conta no chat.
+usuarios.bat tirar-superusuario EMAIL (pede o codigo)
 
 Toda conta criada aqui e a conta de uma EMPRESA. As dos funcionarios, a propria empresa cria, na
 pagina Empresa da tela.
@@ -8,15 +15,11 @@ usuarios.bat criar EMAIL EMPRESA      cria a conta da empresa e mostra a senha U
 usuarios.bat criar EMAIL              conta que ja existe: gera outra senha
       EMPRESA e o nome dela. Se ainda nao existe, e cadastrada, sem banco: ela conecta o dela na tela.
 
-usuarios.bat codigo                   cria o codigo do superusuario, ou troca (pede o atual)
-usuarios.bat superusuario EMAIL       cria um superusuario, ou promove a conta (pede o codigo)
-      Mexer na conta de um superusuario por aqui tambem pede o codigo.
-
 usuarios.bat listar
 usuarios.bat remover NOME             bloqueia; quem estava dentro sai na hora
 usuarios.bat liberar EMAIL            a pessoa passa a ver todos os dados da empresa dela
 usuarios.bat permitir empresa EMAIL   a conta passa a gerir a empresa em que esta
-usuarios.bat revogar PAPEL NOME
+usuarios.bat revogar empresa EMAIL
 usuarios.bat unir ANTIGO EMAIL        passa a conta, a memoria e os papeis de ANTIGO para o EMAIL
 usuarios.bat vincular EMAIL           o terminal deste PC passa a ser essa conta
 """
@@ -27,7 +30,7 @@ import sys
 
 import psycopg
 
-from app.nucleo import armazem, empresas, gestao, permissoes, servicos, usuarios
+from app.nucleo import armazem, gestao, permissoes, servicos, usuarios
 from scripts import preparar_banco as preparo
 
 CODIGO_ERRADO = "O código do superusuário não confere. Nada foi mudado."
@@ -69,7 +72,7 @@ def criar(nome, empresa=""):
         try:
             _executar("SELECT criar_conta(%s, %s, %s, true)", (nome, senha_hash, empresa_da_conta(empresa)))
         except psycopg.errors.UniqueViolation:
-            raise usuarios.ContaRecusada("Esse e-mail já tem memória ou papéis guardados. Use outro.") from None
+            raise usuarios.ContaRecusada("Esse e-mail já é de um administrador, ou já tem memória ou papéis guardados. Use outro.") from None
     return senha
 
 
@@ -99,19 +102,26 @@ def exigir_codigo(codigo):
         raise SystemExit(CODIGO_ERRADO)
 
 
-def e_superusuario(nome):
-    return bool(_executar("SELECT 1 FROM papeis WHERE lower(usuario) = %s AND papel = %s AND revogado_em IS NULL",
-                          (usuarios.nome_padrao(nome), permissoes.ADMINISTRADOR)))
-
-
 def criar_superusuario(email, codigo):
-    """Devolve a senha da conta nova, ou None se a conta ja existia (a senha dela continua)."""
+    """Cria o administrador ou, se ja existe, gera outra senha (e o reativa). Devolve a senha."""
     exigir_codigo(codigo)
     email = usuarios.nome_padrao(email)
-    ativa = _executar("SELECT 1 FROM usuarios WHERE nome = %s AND desativado_em IS NULL", (email,))
-    senha = None if ativa else criar(email, str(empresas.DA_CASA))
-    permitir(permissoes.ADMINISTRADOR, email)
+    usuarios.validar_email(email)
+    senha = secrets.token_urlsafe(18)
+    try:
+        _executar("INSERT INTO administradores (email, senha_hash) VALUES (%s, %s) ON CONFLICT (email) "
+                  "DO UPDATE SET senha_hash = excluded.senha_hash, desativado_em = NULL",
+                  (email, usuarios.hash_da_senha(senha)))
+    except psycopg.errors.UniqueViolation:
+        raise usuarios.ContaRecusada("Esse e-mail tem conta no chat. O superusuário precisa de outro.") from None
     return senha
+
+
+def tirar_superusuario(email, codigo):
+    """Devolve False se nao havia esse administrador ativo."""
+    exigir_codigo(codigo)
+    return bool(_executar("UPDATE administradores SET desativado_em = now() WHERE email = %s AND desativado_em IS NULL",
+                          (usuarios.nome_padrao(email),)))
 
 
 def liberar(nome):
@@ -160,9 +170,12 @@ def unir(antigo, email):
         if antigo in existe and email in existe:
             raise SystemExit("As duas contas existem. Remova uma delas antes de unir.")
         if antigo in existe:
-            conexao.execute(
-                "UPDATE usuarios SET nome = %s, apelido = coalesce(apelido, initcap(%s)) "
-                "WHERE nome = %s", (email, antigo, antigo))
+            try:
+                conexao.execute(
+                    "UPDATE usuarios SET nome = %s, apelido = coalesce(apelido, initcap(%s)) "
+                    "WHERE nome = %s", (email, antigo, antigo))
+            except psycopg.errors.UniqueViolation:
+                raise SystemExit("Esse e-mail é de um administrador. Use outro.") from None
         elif email not in existe:
             raise SystemExit(f"Não existe a conta {email}. Crie com: usuarios.bat criar {email} EMPRESA")
         for tabela in ("lembrancas", "papeis", "filtros_da_pessoa"):
@@ -234,22 +247,14 @@ def _separar(argumentos):
 
 
 def _uso_certo(acao, primeiro, resto):
-    papeis = {"permitir": (permissoes.EMPRESA,), "revogar": permissoes.PAPEIS}  # administrador: superusuario
-    if acao in papeis:
-        return primeiro in papeis[acao] and bool(resto)
+    if acao in ("permitir", "revogar"):
+        return primeiro == permissoes.EMPRESA and bool(resto)
     if acao == "unir":
         return bool(primeiro and resto)
     if acao == "criar":
         return bool(primeiro)
     return acao in ("listar", "codigo") or (
-        acao in ("convite", "superusuario", "liberar", "remover", "vincular") and bool(resto))
-
-
-def _mexe_em_superusuario(acao, primeiro, resto):
-    """Sem isto, trocar a senha de um superusuario seria um atalho para virar um sem o codigo."""
-    contas = {"criar": [primeiro], "unir": [primeiro, resto], "vincular": [resto], "remover": [resto],
-              "revogar": [resto] if primeiro == permissoes.ADMINISTRADOR else []}
-    return any(e_superusuario(conta) for conta in contas.get(acao, []))
+        acao in ("convite", "superusuario", "tirar-superusuario", "liberar", "remover", "vincular") and bool(resto))
 
 
 def main(argumentos):
@@ -258,8 +263,6 @@ def main(argumentos):
         raise SystemExit(__doc__)
     if not servicos.banco_ligado():
         servicos.ligar_banco()
-    if _mexe_em_superusuario(acao, primeiro, resto):
-        exigir_codigo(_pedir_codigo())
     if acao == "convite":
         codigo = convidar(resto)
         _dizer_empresa(resto)
@@ -273,9 +276,10 @@ def main(argumentos):
         print(f"Código do superusuário: {novo}\nGuarde num lugar seguro, fora deste PC: ele não é mostrado de novo.")
     elif acao == "superusuario":
         senha = criar_superusuario(resto, _pedir_codigo())
-        print(f"{usuarios.nome_padrao(resto)} agora é superusuário (papel administrador).")
-        if senha:
-            _mostrar_senha(resto, senha)
+        print("Superusuário pronto. Ele entra só em /admin.")
+        _mostrar_senha(resto, senha)
+    elif acao == "tirar-superusuario":
+        print("Não administra mais." if tirar_superusuario(resto, _pedir_codigo()) else "Não achei esse superusuário ativo.")
     elif acao == "liberar":
         print("Liberado: vê todos os dados da empresa." if liberar(resto) else "Não achei essa conta ativa.")
     elif acao == "unir":
@@ -298,6 +302,8 @@ def main(argumentos):
             print(usuario + "".join(f"  ({e})" for e in extras if e))
         for usuario, papel in listar_papeis():
             print(f"papel: {usuario} é {papel}")
+        for (email,) in _executar("SELECT email FROM administradores WHERE desativado_em IS NULL ORDER BY 1"):
+            print(f"superusuário (só em /admin): {email}")
 
 
 if __name__ == "__main__":

@@ -56,13 +56,18 @@ def explicar(erro):
 
 
 class Conector:
-    nome = ""  # como aparece na tela e no pedido ao modelo
+    nome = ""  # o do banco, tambem no pedido ao modelo
+    pelo_conector = False
     dialeto = ""  # o nome do SQL dele no sqlglot
     porta = 0
     banco_opcional = False
     falhas = ()  # os erros da biblioteca
     funcoes = frozenset()  # as que o validador deixa passar, alem das que o sqlglot conhece
     regras = ""  # o que muda no SQL, para o modelo
+
+    @property
+    def nome_na_tela(self):
+        return f"{self.nome} (pelo Conector)" if self.pelo_conector else self.nome
 
     def _abrir(self, destino):
         """Uma conexao cifrada, com o certificado conferido, ja em modo de leitura."""

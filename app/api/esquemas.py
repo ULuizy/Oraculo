@@ -27,18 +27,6 @@ class Conta(BaseModel):
     usuario: str = ""
 
 
-class MudancaDeTexto(Conta):
-    nome: str
-    texto: str
-
-
-class MudancaDeMemoria(Conta):
-    acao: str
-    id: int | None = None
-    tipo: str = "fato"
-    texto: str = ""
-
-
 class MudancaDeConta(Conta):
     campo: str
     valor: str = ""
@@ -84,3 +72,53 @@ class BancoParaTestar(BaseModel):
 
 class BancoParaConectar(BancoParaTestar):
     schemas: list[str]
+
+
+class Listagem(BaseModel):
+    secao: str
+    busca: str = Field("", max_length=200)
+    filtros: dict[str, str] = {}
+    ordem: str = ""  # o nome da coluna; "-" na frente: do maior para o menor
+    pagina: int = Field(1, ge=1, le=1_000_000)
+
+
+class Registro(BaseModel):
+    secao: str
+    id: str
+
+
+class AcaoEmVarios(BaseModel):
+    secao: str
+    acao: str
+    ids: list[str] = Field(min_length=1, max_length=50)  # uma pagina
+
+
+class ContaNova(BaseModel):
+    email: str
+    empresa: int
+
+
+class ContaEditada(Conta):
+    nome: str = ""
+    email: str
+    papel_empresa: bool
+    ativa: bool
+
+
+class EmpresaEditada(BaseModel):
+    id: int | None = None  # sem numero: empresa nova
+    nome: str
+    ativa: bool = True
+    alma: str = ""
+    anotacoes: str = ""
+
+
+class ConviteNovo(BaseModel):
+    empresa: int
+
+
+class MemoriaEditada(BaseModel):
+    id: int | None = None  # sem numero: memoria nova
+    conta: str = ""
+    tipo: str = "fato"
+    texto: str

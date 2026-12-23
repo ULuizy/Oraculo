@@ -14,7 +14,9 @@ from app import config
 from app.api.protecao import Protecao, erro
 from app.api.rotas import administracao, banco, conta, conversa, empresa, ia
 from app.nucleo import usuarios
+from app.nucleo.administracao import NaoExiste
 from app.nucleo.conectores import ErroBanco, ErroDeConexao, ErroDeConsulta
+from app.nucleo.memoria import TextoRecusado
 
 # o registro do Windows pode dizer que .js e texto comum, e o navegador recusaria
 mimetypes.add_type("text/javascript", ".js")
@@ -29,8 +31,12 @@ def _pedido_mal_formado(_, __):
     return erro(HTTPStatus.BAD_REQUEST, "Pedido mal formado.")
 
 
-def _conta_recusada(_, motivo):
+def _recusado(_, motivo):
     return erro(HTTPStatus.BAD_REQUEST, str(motivo))
+
+
+def _nao_existe(_, motivo):
+    return erro(HTTPStatus.NOT_FOUND, str(motivo))
 
 
 def _sem_banco(_, falha):
@@ -44,7 +50,7 @@ def _banco_da_empresa_falhou(_, falha):
     return erro(HTTPStatus.BAD_REQUEST, str(falha) if pronta else "O banco da empresa não respondeu como devia. Tente de novo.")
 
 
-def _pagina():
+def _pagina(resto=""):  # o caminho dentro de /admin e assunto do Vue
     return FileResponse(config.PASTA_DA_TELA / "index.html")
 
 
@@ -54,14 +60,16 @@ def criar():
     aplicacao.add_middleware(Protecao)
     aplicacao.add_exception_handler(HTTPException, _erro_http)
     aplicacao.add_exception_handler(RequestValidationError, _pedido_mal_formado)
-    aplicacao.add_exception_handler(usuarios.ContaRecusada, _conta_recusada)
+    aplicacao.add_exception_handler(usuarios.ContaRecusada, _recusado)
+    aplicacao.add_exception_handler(TextoRecusado, _recusado)
+    aplicacao.add_exception_handler(NaoExiste, _nao_existe)
     aplicacao.add_exception_handler(ErroBanco, _sem_banco)
     aplicacao.add_exception_handler(ErroDeConexao, _banco_da_empresa_falhou)
     aplicacao.add_exception_handler(ErroDeConsulta, _banco_da_empresa_falhou)
     for assunto in (conta, conversa, ia, administracao, empresa, banco):
         aplicacao.include_router(assunto.rotas, prefix="/api")
     # so a pagina e a pasta "assets" sao entregues: nenhum outro arquivo do PC e alcancavel
-    for caminho in ("/", "/admin", "/empresa"):  # a pagina e publica; os dados, so com login
+    for caminho in ("/", "/empresa", "/admin", "/admin/{resto:path}"):  # a pagina e publica; os dados, so com login
         aplicacao.get(caminho)(_pagina)
     aplicacao.mount("/assets", StaticFiles(directory=config.PASTA_DA_TELA / "assets", check_dir=False))
     return aplicacao

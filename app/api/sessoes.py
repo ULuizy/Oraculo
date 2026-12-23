@@ -1,4 +1,4 @@
-"""Quem esta conversando: o cookie, as sessoes abertas e o bloqueio por senha errada.
+"""Quem esta conversando (o administrador tem a sessao dele, em sessoes_do_administrador.py): o cookie, as sessoes abertas e o bloqueio por senha errada.
 
 Tudo fica na memoria do servidor: reiniciar pede login de novo, e so pode haver um processo.
 """
@@ -44,21 +44,20 @@ class Sessao:
         self.usuario = mudanca.conta
         self.apelido = mudanca.valor if campo == "nome" else self.apelido
 
-    def pode(self, ferramenta):
+    def gere_a_empresa(self):
         with armazem.como(self.usuario):
-            return permissoes.pode(ferramenta)
+            return permissoes.gere_a_empresa()
 
     def para_a_tela(self):
         return {"usuario": self.usuario, "nome": self.apelido or self.usuario,
                 "saudacao": self.saudacao,
-                "administrador": self.pode(permissoes.MUDAR_USUARIOS),
-                "gestor": self.pode(permissoes.GERIR_EMPRESA),
+                "gestor": self.gere_a_empresa(),
                 "senha_provisoria": self.senha_provisoria}
 
 
-def _gravar_cookie(pedido, resposta, valor, validade):
+def gravar_cookie(pedido, resposta, nome, valor, validade, caminho="/"):
     resposta.set_cookie(
-        COOKIE, valor, max_age=validade, httponly=True, samesite="strict",
+        nome, valor, max_age=validade, path=caminho, httponly=True, samesite="strict",
         secure=pedido.headers.get("X-Forwarded-Proto") == "https",  # pelo tunel
     )
 
@@ -68,13 +67,13 @@ def abrir(pedido: Request, resposta: Response, nome, senha_hash):
     sessao = Sessao(nome, senha_hash, usuarios.apelido(nome))
     sessao.senha_provisoria = usuarios.senha_provisoria(nome)
     SESSOES[token] = sessao
-    _gravar_cookie(pedido, resposta, token, VALIDADE_DA_SESSAO)
+    gravar_cookie(pedido, resposta, COOKIE, token, VALIDADE_DA_SESSAO)
     return sessao
 
 
 def encerrar(pedido: Request, resposta: Response):
     SESSOES.pop(pedido.cookies.get(COOKIE), None)
-    _gravar_cookie(pedido, resposta, "", 0)
+    gravar_cookie(pedido, resposta, COOKIE, "", 0)
 
 
 def encerrar_todas_de(usuario):
@@ -125,17 +124,8 @@ def exigir_senha_propria(sessao: SessaoDeQuemEntrou):
 SessaoAtual = Annotated[Sessao, Depends(exigir_senha_propria)]
 
 
-def exigir_administrador(sessao: SessaoAtual):
-    if not sessao.pode(permissoes.MUDAR_USUARIOS):
-        raise HTTPException(HTTPStatus.FORBIDDEN, "Só o administrador entra aqui.")
-    return sessao
-
-
-SessaoDoAdministrador = Annotated[Sessao, Depends(exigir_administrador)]
-
-
 def exigir_gestor(sessao: SessaoAtual):
-    if not sessao.pode(permissoes.GERIR_EMPRESA):
+    if not sessao.gere_a_empresa():
         raise HTTPException(HTTPStatus.FORBIDDEN, "Só a conta Empresa entra aqui.")
     return sessao
 

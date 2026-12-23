@@ -1,8 +1,7 @@
 """O que a conta Empresa (o "gestor", no codigo) faz: contas dos funcionarios, e o que
 cada um ve.
 
-O gestor e, na empresa dele, o que o administrador e no sistema: tambem gera senha e apaga contas de
-funcionarios. A senha dele e provisoria.
+O gestor tambem gera senha (provisoria) e apaga contas de funcionarios.
 
 Toda mudanca passa por uma funcao do banco "oraculo", que confere la dentro se quem pede e gestor e
 se a conta e da empresa dele (scripts/preparar_memoria.py). O gestor nunca le a memoria de ninguem.
@@ -20,12 +19,12 @@ MAXIMO_DE_VALORES = 200  # por filtro
 MAXIMO_DO_TEXTO = 100  # caracteres do nome do filtro e de cada valor
 
 
-def chamar(funcao, *valores):
-    """Chama uma funcao do banco em nome de quem fala. A recusa dela ja vem pronta para mostrar."""
+def chamar(funcao, *valores, quem=None):
+    """Chama uma funcao do banco em nome de "quem" (se nao disser, quem fala). A recusa dela ja vem pronta para mostrar."""
     lugares = ", ".join(["%s"] * (len(valores) + 1))
     with armazem.conexao() as conexao:
         try:
-            return conexao.execute(f"SELECT {funcao}({lugares})", (armazem.dono(), *valores)).fetchone()[0]
+            return conexao.execute(f"SELECT {funcao}({lugares})", (quem or armazem.dono(), *valores)).fetchone()[0]
         except psycopg.errors.UniqueViolation:
             raise usuarios.ContaRecusada(usuarios.EMAIL_EM_USO) from None
         except psycopg.errors.RaiseException as recusa:

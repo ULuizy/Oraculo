@@ -39,7 +39,6 @@ ORACULO, BANCO_A, BANCO_B = "oraculo_teste_empresas", "oraculo_teste_a", "oracul
 SENHA = "uma senha bem longa"
 ANA, BETO, CIDA = "ana@a.com", "beto@a.com", "cida@a.com"  # empresa A: gestora e dois vendedores
 ZECA, ZULU = "zeca@b.com", "zulu@b.com"  # empresa B: gestor e funcionario
-CHEFE = "chefe@a.com"  # administrador do Oraculo
 DADOS = """
 CREATE TABLE vendedores (id int PRIMARY KEY, nome text, senha text);
 CREATE TABLE leads (id int PRIMARY KEY, nome text, vendedor_id int REFERENCES vendedores, valor int);
@@ -226,14 +225,14 @@ class ComDuasEmpresas(unittest.TestCase):
             preparar_memoria.main(ORACULO)
             preparar_memoria.main(ORACULO)  # rodar de novo nao muda nada
         cls.empresa_b = cadastro.empresa_da_conta("Empresa B")
-        for email, empresa in ((ANA, 1), (BETO, 1), (CIDA, 1), (CHEFE, 1), (ZECA, cls.empresa_b), (ZULU, cls.empresa_b)):
+        for email, empresa in ((ANA, 1), (BETO, 1), (CIDA, 1), (ZECA, cls.empresa_b), (ZULU, cls.empresa_b)):
             cadastro._executar("INSERT INTO usuarios (nome, senha_hash, empresa_id) VALUES (%s, %s, %s)",
                                (email, usuarios.hash_da_senha(SENHA), empresa))
-        for papel, email in (("empresa", ANA), ("empresa", ZECA), ("administrador", CHEFE)):
+        for papel, email in (("empresa", ANA), ("empresa", ZECA)):
             cadastro.permitir(papel, email)
         for email, nome in ((ANA, BANCO_A), (ZECA, BANCO_B)):
             cls._conectar(email, nome)
-        for email in (ANA, ZECA, ZULU, CHEFE):
+        for email in (ANA, ZECA, ZULU):
             cadastro.liberar(email)
         with armazem.como(ANA):
             gestao.mudar_acesso(BETO, False, [vendedor("1", nome=" Vendedor ")])
@@ -515,10 +514,9 @@ class TestaEmpresas(ComDuasEmpresas):
         nao_pode = (
             (gestao.mudar_gestor, ZULU, True), (gestao.ativar, ZULU, False), (gestao.mudar_acesso, ZULU, True),
             (contas.mudar, ZULU, "nome", "Outro"), (contas.mudar, ZULU, "email", "novo@b.com"),
-            (gestao.ativar, CHEFE, False), (gestao.mudar_gestor, CHEFE, True), (contas.mudar, CHEFE, "nome", "X"),
-            (contas.mudar, ZULU, "senha"), (contas.mudar, CHEFE, "senha"), (gestao.gerar_senha, ZULU), (gestao.gerar_senha, CHEFE),
-            (gestao.gerar_senha, ANA), (contas.apagar, ZULU, ZULU), (contas.apagar, CHEFE, CHEFE), (contas.apagar, ANA, ANA),
-            (gestao.apagar, ZULU), (gestao.apagar, CHEFE), (gestao.apagar, ANA), (contas.apagar, BETO, "outro@a.com"),
+            (contas.mudar, ZULU, "senha"), (gestao.gerar_senha, ZULU),
+            (gestao.gerar_senha, ANA),
+            (gestao.apagar, ZULU), (gestao.apagar, ANA),
             (gestao.mudar_gestor, ANA, False), (gestao.ativar, ANA, False),
         )
         for funcao, *valores in nao_pode:
@@ -527,7 +525,7 @@ class TestaEmpresas(ComDuasEmpresas):
         self.assertEqual(self._como(ZULU, contas.mudar, ZULU, "nome", "Zulu").valor, "Zulu")
         for funcao, *valores in ((gestao.convidar,), (gestao.criar_funcionario, "x@a.com"), (gestao.mudar_gestor, BETO, True), (gestao.mudar_acesso, BETO, True),
                                  (gestao.mudar_acesso, CIDA, False, [vendedor("1")]), (gestao.ativar, CIDA, False), (gestao.gerar_senha, CIDA), (gestao.apagar, CIDA),
-                                 (contas.mudar, CIDA, "senha"), (contas.apagar, CIDA, CIDA)):
+                                 (contas.mudar, CIDA, "senha")):
             with self.subTest("funcionario", funcao=funcao.__name__), self.assertRaises(usuarios.ContaRecusada):
                 self._como(BETO, funcao, *valores)
         self.assertEqual({p["usuario"] for p in self._como(ZECA, gestao.painel)["pessoas"]}, {ZECA, ZULU})
@@ -540,7 +538,7 @@ class TestaEmpresas(ComDuasEmpresas):
         self.assertEqual((nova["ve_tudo"], nova["filtros"], nova["papeis"]), (False, [], []))
         self._como(ANA, gestao.mudar_gestor, "nova@a.com", True)
         with armazem.como("nova@a.com"):
-            self.assertEqual(permissoes.liberadas(), [permissoes.GERIR_EMPRESA])
+            self.assertTrue(permissoes.gere_a_empresa())
         self._como(ANA, gestao.mudar_gestor, "nova@a.com", False)
         self.assertEqual(self._como(ANA, contas.mudar, "nova@a.com", "email", "novissima@a.com").conta, "novissima@a.com")
         self._como(ANA, gestao.ativar, "novissima@a.com", False)
@@ -550,7 +548,7 @@ class TestaEmpresas(ComDuasEmpresas):
 
     def test_a_empresa_cria_o_funcionario_dentro_dela_e_so_funcionario(self):
         senha = self._como(ZECA, gestao.criar_funcionario, " Novo@B.com ")
-        self.addCleanup(usuarios.apagar_conta, "novo@b.com")
+        self.addCleanup(self._como, ZECA, gestao.apagar, "novo@b.com")
         self.assertTrue(usuarios.conferir("novo@b.com", senha))
         self.assertEqual(usuarios.senha_provisoria("novo@b.com")["por"], ZECA)
         with armazem.como("novo@b.com"):
@@ -565,15 +563,15 @@ class TestaEmpresas(ComDuasEmpresas):
     def test_o_gestor_apaga_a_subconta_e_so_ela(self):
         criar_conta("sai@a.com")
         criar_conta("outra@b.com", self.empresa_b)
-        self.addCleanup(usuarios.apagar_conta, "outra@b.com")
+        self.addCleanup(self._como, ZECA, gestao.apagar, "outra@b.com")
         for email in ("sai@a.com", "outra@b.com"):
             with armazem.como(email):
                 armazem.mudar(novas=[("fato", f"de {email}")])
         cadastro.permitir("empresa", "sai@a.com")
         with self.assertRaisesRegex(usuarios.ContaRecusada, "também é Empresa"):
-            self._como(ANA, contas.apagar, "sai@a.com", "sai@a.com")
+            self._como(ANA, gestao.apagar, "sai@a.com")
         self._como(ANA, gestao.mudar_gestor, "sai@a.com", False)
-        self._como(ANA, contas.apagar, "sai@a.com", " Sai@A.com ")
+        self._como(ANA, gestao.apagar, "sai@a.com")
         sobrou = cadastro._executar("SELECT nome FROM usuarios WHERE nome IN ('sai@a.com', 'outra@b.com') "
                                     "UNION ALL SELECT usuario FROM lembrancas WHERE usuario IN ('sai@a.com', 'outra@b.com')")
         self.assertEqual(sobrou, [("outra@b.com",), ("outra@b.com",)])
@@ -603,7 +601,7 @@ class TestaEmpresas(ComDuasEmpresas):
         self._como(ANA, gestao.mudar_acesso, "tito@a.com", False, [vendedor("1")])
         self._como(ANA, contas.mudar, "tito@a.com", "email", "tito2@a.com")
         self.assertEqual(self.ler("tito2@a.com", "SELECT count(*) FROM leads"), [(1,)])
-        usuarios.apagar_conta("tito2@a.com")
+        self._como(ANA, gestao.apagar, "tito2@a.com")
         self.assertEqual(cadastro._executar("SELECT 1 FROM filtros_da_pessoa WHERE usuario = 'tito2@a.com'"), [])
 
     def test_o_nucleo_e_de_cada_empresa_e_todos_dela_veem(self):
@@ -722,11 +720,9 @@ class TestaPelaTela(ComDuasEmpresas):
                 self.assertEqual(self.pedir(f"/empresa{caminho}", corpo)[0], 401)
                 self.assertEqual(self.pedir(f"/empresa{caminho}", corpo, cookie)[0], 403)
         gestora = self.entrar(ANA)
-        for caminho, corpo in (("/admin", {}), ("/admin/conta", {"usuario": BETO}), ("/ia", {"usuario": BETO}),
-                               ("/ia/memoria", {"usuario": BETO, "acao": "incluir", "texto": "x"}),
-                               ("/admin/apagar", {"usuario": BETO, "confirmacao": BETO})):
-            with self.subTest("gestora", caminho=caminho):
-                self.assertEqual(self.pedir(caminho, corpo, gestora)[0], 403)
+        with armazem.como(BETO):
+            armazem.mudar(novas=[("fato", "segredo do Beto")])
+        self.assertNotIn("segredo do Beto", self.pedir("/ia", {"usuario": BETO}, gestora)[1])
         for caminho, corpo in (("/situacao", {"usuario": ZULU, "ligar": False}), ("/acesso", {"usuario": ZULU, "ve_tudo": True}),
                                ("/gestor", {"usuario": ZULU, "ligar": True}), ("/mudar", {"usuario": ZULU, "campo": "nome", "valor": "X"})):
             with self.subTest("outra empresa", caminho=caminho):
@@ -778,7 +774,7 @@ class TestaPelaTela(ComDuasEmpresas):
         status, texto, cabecalhos = self.pedir("/entrar", {"nome": "esqueceu@a.com", "senha": provisoria})
         self.assertEqual((status, json.loads(texto)["senha_provisoria"]["por"]), (200, ANA))  # a pessoa ve quem gerou
         cookie = cabecalhos["Set-Cookie"].split(";")[0]
-        for caminho, corpo in (("/perguntar", {"pergunta": "leads?"}), ("/ia", {}), ("/empresa", {}), ("/admin", {})):
+        for caminho, corpo in (("/perguntar", {"pergunta": "leads?"}), ("/ia", {}), ("/empresa", {})):
             with self.subTest(caminho=caminho):  # nem conversa nem memoria com a provisoria
                 self.assertEqual(self.pedir(caminho, corpo, cookie)[0], 403)
         self.assertEqual(self.pedir("/senha", {"atual": provisoria, "nova": provisoria}, cookie)[0], 400)

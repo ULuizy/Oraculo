@@ -59,7 +59,7 @@ npm install
 npm run build
 ```
 
-1. Dê acesso a alguém de um destes jeitos:
+1. Dê acesso a alguém pela tela de administração (`/admin`, em **Contas** ou **Convites**) ou por aqui:
    - `usuarios.bat convite "Nome da Empresa"`: a empresa clica em **Criar conta** na tela e escolhe
      e-mail e senha (10 caracteres ou mais). Cada convite serve para uma conta e vale 7 dias.
    - `usuarios.bat criar ana@empresa.com "Nome da Empresa"`: você cria; a senha aparece **uma vez**.
@@ -133,6 +133,7 @@ Versões e licenças: [FERRAMENTAS.md](FERRAMENTAS.md).
 | Pasta | Conteúdo |
 |---|---|
 | `app/config.py` | as configurações |
+| `conector/` | o Conector: o programa que a empresa instala ao lado do banco dela |
 | `app/nucleo/` | o que o Oráculo sabe fazer, igual no terminal e na web: `chat.py` (fluxo), `modelo.py` (IA), `banco.py`, `conectores/` (um arquivo por tipo de banco), `conexoes.py`, `cofre.py`, `internet.py`, `memoria.py`, contas e permissões, `empresas.py`, `validador.py`, `filtros.py` |
 | `app/terminal/` | o chat no terminal |
 | `app/api/` | o servidor web (FastAPI): `rotas/` (os endereços), `sessoes.py` (quem entrou), `esquemas.py` (o que cada pedido precisa ter), `transmissao.py` (a resposta chegando aos poucos), `protecao.py` |
@@ -146,22 +147,37 @@ Versões e licenças: [FERRAMENTAS.md](FERRAMENTAS.md).
 O que vale aqui é só para o banco do próprio Oráculo (contas, memória e permissões). **Os dados
 da empresa o Oráculo só lê: nunca altera.**
 
+**O administrador tem um login só dele.** Ele entra em `/admin` (ex.: <http://localhost:8050/admin>), com o e-mail
+e a senha de administrador. Esse e-mail **não entra no chat**: lá aparece "Usuário ou senha incorretos",
+como se não existisse. E conta do chat não entra em `/admin`. Para conversar, use uma conta Empresa.
+A sessão de `/admin` acaba depois de 2 horas sem uso, ou 12 horas ao todo.
+
+**A tela de administração** segue o formato do admin do Django: menu à esquerda, busca, filtros à direita, colunas que
+ordenam, páginas, ações em várias linhas de uma vez e tema claro ou escuro (◐, no topo).
+
+| Seção | O que dá para fazer |
+|---|---|
+| Contas | criar (sempre conta Empresa), mudar nome e e-mail, gerar senha, dar ou tirar o papel Empresa, desativar, reativar e apagar |
+| Empresas | cadastrar, renomear, desativar e editar o núcleo da IA (alma e anotações) de cada uma |
+| Convites | criar e ver se já foi usado ou venceu (o código só aparece ao criar) |
+| Memórias | ver, incluir, trocar e esquecer o que o Oráculo aprendeu com cada conta |
+| Filtros e bancos | só ver; quem muda é a empresa. Endereço e senha do banco não aparecem |
+| Administradores | só ver; criar e tirar é neste PC, com o código (abaixo) |
+
 **Regras**
-- **Apagar: só uma conta inteira e só pela tela.** O administrador apaga qualquer uma; a empresa, as
-  dos funcionários dela. Não tem volta. Tirar o acesso (`usuarios.bat remover`) só marca a conta como desativada, sem apagar nada.
+- **Apagar: só uma conta inteira e só pela tela.** O administrador apaga qualquer uma (menos as que têm o papel
+  Empresa: tire o papel antes); a empresa, as dos funcionários dela. É preciso digitar o e-mail, e não tem
+  volta. Para só tirar o acesso, desative: nada se perde.
 - Cada pessoa muda a **própria** conta: nome de exibição, e-mail e senha.
-- O **administrador** muda a conta de **qualquer** pessoa: nome, e-mail e senha (a senha nova é
-  gerada e mostrada uma vez).
 - A conta **Empresa** cuida só dos funcionários dela (veja a seção seguinte).
-- O administrador é o **superusuário**. Só se cria um neste PC, pelo prompt, e com o código (abaixo).
-  Pela tela ou pelo chat ninguém vira superusuário.
+- Pela tela ou pelo chat ninguém vira administrador.
 
 **Como mudar, no terminal e na web** (o comando não passa pelo modelo)
 
 ```
 /usuario eu nome Luiz H.                    seu nome de exibição
 /usuario eu email novo@exemplo.com          seu e-mail (a memória e as permissões vão junto)
-/usuario ana@exemplo.com nome Ana Souza     administrador, ou a empresa dela
+/usuario ana@exemplo.com nome Ana Souza     só a conta Empresa, para os funcionários dela
 /usuario ana@exemplo.com email ana2@exemplo.com
 /usuario ana@exemplo.com senha              gera uma senha nova e mostra uma vez
 ```
@@ -173,24 +189,23 @@ mudar o e-mail, entre de novo com o novo.
 
 ```
 usuarios.bat codigo                cria o código do superusuário, ou troca (pede o atual)
-usuarios.bat superusuario EMAIL    cria um superusuário, ou promove a conta (pede o código)
-usuarios.bat revogar administrador EMAIL
+usuarios.bat superusuario EMAIL    cria um administrador, ou gera outra senha para ele (pede o código)
+usuarios.bat tirar-superusuario EMAIL    (pede o código)
 usuarios.bat permitir empresa EMAIL    a conta passa a gerir a empresa em que está
 usuarios.bat liberar EMAIL     (a pessoa vê todos os dados da empresa dela)
 usuarios.bat vincular EMAIL    (o terminal deste PC passa a ser essa conta)
 usuarios.bat listar
 ```
 
-**O código do superusuário.** Rode `usuarios.bat codigo` uma vez e guarde o código fora deste PC: ele
-aparece só ali, e o banco guarda apenas o hash. Enquanto você digita o código, ele não aparece na tela.
-Trocar a senha, remover, unir, vincular ou tirar o papel de um superusuário pelo `usuarios.bat`
-também pede o código. Um superusuário novo entra na primeira empresa e vê os dados dela.
+**O código do superusuário** (o administrador). Rode `usuarios.bat codigo` uma vez e guarde o código fora
+deste PC: ele aparece só ali, e o banco guarda apenas o hash. Enquanto você digita o código, ele não aparece na
+tela. É com ele que se cria outro administrador e que se recupera a senha de um que a esqueceu.
 
 > O código impede que alguém crie um superusuário **pelos comandos**. Quem tiver acesso aos arquivos
 > deste PC lê a senha do PostgreSQL no `.env` e consegue mexer direto no banco: proteja o PC também.
 > Se você perder o código, só dá para trocá-lo assim, direto no banco.
 
-A conta do terminal e a da web são a mesma (a do e-mail), então a memória e a permissão são as
+A conta do terminal e a do chat na web são a mesma (a do e-mail), então a memória e a permissão são as
 mesmas nos dois. A permissão fica no banco `oraculo`, vale com qualquer modelo e aparece em
 `/memoria`. O chat não consegue dar permissão a ninguém, só ler. Colunas de senha, token e chave
 da empresa continuam escondidas.
@@ -205,7 +220,7 @@ memória). Quem é de uma não vê nada da outra.
 
 | Quem | O que faz |
 |---|---|
-| **Administrador do Oráculo** (você) | não conecta nem vê pela tela o banco de outra empresa; cadastra empresas no PC e continua podendo tudo o que já podia; também cuida da empresa da própria conta |
+| **Administrador do Oráculo** (você) | cuida de todas as contas e empresas em `/admin`, com login à parte; não conversa com o Oráculo por esse login, não conecta banco e não vê o endereço nem os dados do banco de ninguém |
 | **Empresa** | conecta o próprio banco de dados, cria as contas dos funcionários, muda nome, e-mail e senha, desativa, reativa e **apaga** as subcontas, define o que cada uma vê, e pode dar o papel Empresa a outra pessoa dela |
 | **Funcionário** | pergunta e vê só o que a empresa liberou |
 
@@ -221,7 +236,22 @@ As contas que já existiam entraram na primeira empresa ("Minha empresa") e veem
   a coluna é `id`). **Ver o alcance** mostra, antes de salvar, quais tabelas ficam em parte, inteiras
   ou bloqueadas.
 
-**Conectar o banco de dados** (página Empresa, **Banco de dados**):
+**Conectar o banco de dados** (página Empresa, **Banco de dados**). Há dois jeitos:
+
+| | Conexão direta | Conector |
+|---|---|---|
+| Para quando | o banco aceita conexão de fora (Supabase, AWS, Azure) | o banco é fechado, dentro de um servidor |
+| Bancos | PostgreSQL, MySQL/MariaDB e SQL Server | os mesmos |
+| O que preencher | servidor, usuário, senha | o endereço do Conector e uma chave |
+| Precisa instalar | nada | um programa pequeno ao lado do banco |
+| Senha do banco | cifrada no Oráculo | não sai do servidor da empresa |
+
+**Pelo Conector:** na tela, escolha **Conector**, baixe o pacote e crie a chave. Quem cuida do servidor segue o `LEIA-ME.md` do
+pacote (é o mesmo de [`conector/LEIA-ME.md`](conector/LEIA-ME.md)): precisa de Docker e de um site com HTTPS. Depois, cole o endereço na
+tela, teste e conecte. Não abre a porta do banco nem depende do IP do Oráculo. As linhas de cada resposta
+chegam ao Oráculo, como na conexão direta.
+
+**Conexão direta:**
 1. Cole o endereço de conexão que o provedor mostra, ou preencha os campos. Serve PostgreSQL (também
    Supabase, Neon, AWS e Azure), MySQL ou MariaDB e SQL Server.
 2. **Testar conexão.** O usuário do banco precisa só ler; um que escreva é recusado, e a tela mostra o
@@ -275,8 +305,10 @@ A alma, a memória e as dicas sobre o banco das outras empresas ficam em `oracul
 (`ALMA.md`, `MEMORIA.md` e `BANCO.md`).
 
 **O que ainda falta**
-- MySQL, MariaDB e SQL Server ainda não foram testados num banco de verdade, só o PostgreSQL.
-- O administrador pode redefinir a senha de uma conta Empresa e entrar com ela.
+- O Conector foi testado neste PC, com HTTPS, no PostgreSQL, no MySQL 8.4 e no MariaDB 11.4. Falta instalar num servidor de verdade, com Docker e Nginx.
+- O SQL Server ainda não foi testado num banco de verdade; o PostgreSQL, o MySQL e o MariaDB, sim.
+- O administrador pode gerar uma senha para uma conta e entrar com ela. Não é escondido: a senha antiga para de
+  valer, e a pessoa é avisada de quem gerou a nova.
 - Não há registro de quem perguntou o quê nem do que a empresa mudou (a auditoria foi retirada).
 
 ## O que o chat pode ler
@@ -342,24 +374,14 @@ só lê o banco: não age em outros apps e não manda avisos.
 
 - `oraculo/ALMA.md`: quem o Oráculo é e como fala. Edite à vontade; vale na próxima pergunta.
   É a alma da primeira empresa; as outras começam com a de `oraculo/ALMA_PADRAO.md` até ganharem a
-  própria. O administrador também pode editá-la pela página **Alma** da
-  tela (veja abaixo).
-- **Tela de administração (na web, só para o administrador):** o escudo na barra da esquerda
-  (ou o endereço `/admin`) abre a lista de todas as contas, com busca e filtros. Clicando numa
-  conta você vê e muda o nome de exibição, o e-mail e a senha (gerada e mostrada uma vez), os
-  papéis e a memória dela, inclusive o que foi esquecido. Também mostra os convites (sem o código).
-  No fim da ficha dá para **apagar a conta para sempre** (com a memória e os papéis): é preciso
-  digitar o e-mail dela. Não apaga a própria conta nem quem tem papel; não tem volta.
-  Desativar conta, criar convite e dar papel continuam só no PC, pelo `usuarios.bat`.
+  própria. O administrador também edita a de cada empresa em `/admin`, seção **Empresas**.
 - **Painel Alma e Memória (na tela web):** os botões **Alma** e **Memória** na barra da esquerda (ou `/alma`
   e `/memoria` na caixa) abrem o painel **Núcleo** ao lado: a aba Alma mostra o `ALMA.md`
   dividido pelos títulos; a aba Memória, o que o Oráculo aprendeu e as anotações (`MEMORIA.md`).
-  O administrador muda um item clicando nele e confirmando com o ✓ (ou Enter).
   **Regra do sistema:** cada empresa tem o seu núcleo, e a conta Empresa e todos os funcionários dela veem a
   mesma alma e a mesma memória da empresa (as anotações); nunca as de outra. Já o que ele aprende
-  conversando é de cada pessoa: nem os colegas nem a empresa veem. Todos veem o núcleo, mas **só o
-  administrador altera**: salva a alma e as anotações, escolhe uma pessoa na lista e inclui,
-  troca ou esquece os fatos e jeitos dela. Nada é apagado: ao salvar, a versão anterior fica em
+  conversando é de cada pessoa: nem os colegas nem a empresa veem. Aqui é só leitura: **quem
+  altera é o administrador**, em `/admin`. Nada é apagado: ao salvar, a versão anterior fica em
   `oraculo/versoes_antigas/`. Cuidado: as anotações aparecem para toda a empresa.
 - **O que ele aprende** fica no banco `oraculo`, separado dos dados da empresa, com data e por
   conta (e-mail). Pode dizer "lembre que..." ou "esqueça...". Esquecer não apaga: o item

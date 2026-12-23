@@ -1,0 +1,7 @@
+psycopg[binary]==3.3.10
+PyMySQL==1.2.4
+python-tds==1.17.1
+# conexao cifrada: com o banco (BANCO_SSL=sim) e com a senha do MySQL 8
+cryptography==51.0.1
+pyOpenSSL==26.5.1
+certifi==2026.11.20

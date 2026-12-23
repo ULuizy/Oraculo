@@ -1,0 +1,10 @@
+# Junte este bloco ao compose em que o banco esta (ou use um arquivo a mais, com -f).
+services:
+  oraculo-conector:
+    build: ./oraculo-conector
+    env_file: ./oraculo-conector/.env
+    restart: unless-stopped
+    init: true
+    read_only: true
+    ports:
+      - "127.0.0.1:8070:8070" # so o proprio servidor alcanca; de fora, so pelo site com HTTPS

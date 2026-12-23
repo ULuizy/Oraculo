@@ -1,7 +1,7 @@
 """Cria o banco "oraculo": empresas, contas, o que o assistente aprende e os filtros.
 
 Liga ou cria o PostgreSQL do Oraculo, se precisar. Pode rodar de novo: nada e apagado
-(a unica forma de apagar e a funcao apagar_conta, que o administrador usa pela tela).
+(a unica forma de apagar e a funcao apagar_conta, usada pela administracao e pela conta Empresa).
 Para rodar:  .venv\\Scripts\\python -m scripts.preparar_memoria
 """
 
@@ -11,6 +11,7 @@ from app.nucleo import armazem
 from scripts import preparar_banco as preparo
 
 ESTRUTURA = """
+CREATE EXTENSION IF NOT EXISTS pg_trgm; -- indices para a busca por pedaco de texto da administracao
 CREATE TABLE IF NOT EXISTS lembrancas (
     id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     usuario      text NOT NULL,
@@ -32,6 +33,31 @@ ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS apelido text;
 ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS usuario_windows text;
 CREATE UNIQUE INDEX IF NOT EXISTS usuarios_do_windows
     ON usuarios (lower(usuario_windows)) WHERE usuario_windows IS NOT NULL;
+-- quem administra o Oraculo inteiro: login so da pagina /admin, nunca do chat
+CREATE TABLE IF NOT EXISTS administradores (
+    email         text PRIMARY KEY,
+    senha_hash    text NOT NULL,
+    nome          text,
+    criado_em     timestamptz NOT NULL DEFAULT now(),
+    desativado_em timestamptz
+);
+-- um e-mail nunca esta dos dois lados, por qualquer caminho que chegue
+CREATE OR REPLACE FUNCTION recusar_login_repetido() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+BEGIN
+    IF TG_TABLE_NAME = 'usuarios' THEN
+        IF EXISTS (SELECT 1 FROM administradores WHERE email = NEW.nome) THEN
+            RAISE EXCEPTION 'e-mail de administrador' USING ERRCODE = 'unique_violation';
+        END IF;
+    ELSIF EXISTS (SELECT 1 FROM usuarios WHERE nome = NEW.email) THEN
+        RAISE EXCEPTION 'e-mail de uma conta do chat' USING ERRCODE = 'unique_violation';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER login_de_um_lado_so BEFORE INSERT OR UPDATE OF nome ON usuarios
+    FOR EACH ROW EXECUTE FUNCTION recusar_login_repetido();
+CREATE OR REPLACE TRIGGER login_de_um_lado_so BEFORE INSERT OR UPDATE OF email ON administradores
+    FOR EACH ROW EXECUTE FUNCTION recusar_login_repetido();
 -- cada pessoa e de uma empresa
 CREATE TABLE IF NOT EXISTS empresas (
     id               bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -143,11 +169,10 @@ BEGIN
     PERFORM criar_conta(novo, novo_hash, convite.empresa_id, convite.para_empresa);
 END $$;
 REVOKE ALL ON FUNCTION criar_conta(text, text, bigint, boolean), cadastrar_com_convite(text, text, text) FROM PUBLIC;
--- apaga UMA conta inteira, a pedido do administrador (pedido do usuario em 21/12/2026). O app
--- nao tem DELETE nas tabelas: so pode chamar esta funcao, que roda com o poder do dono.
--- Quem pode (administrador, nunca a propria conta nem quem tem papel) e conferido no app.
+-- apaga UMA conta inteira. O app nao tem DELETE nas tabelas nem chama esta funcao: so as que conferem
+-- antes quem pede (admin_apagar_conta e apagar_subconta)
 CREATE OR REPLACE FUNCTION apagar_conta(alvo text) RETURNS void
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
 BEGIN
     DELETE FROM usuarios WHERE nome = alvo;
     IF NOT FOUND THEN
@@ -168,7 +193,7 @@ BEGIN
     SELECT u.empresa_id INTO da_pessoa FROM usuarios u JOIN empresas e ON e.id = u.empresa_id
     WHERE u.nome = quem AND u.desativado_em IS NULL AND e.desativada_em IS NULL AND EXISTS (
         SELECT 1 FROM papeis p WHERE lower(p.usuario) = quem AND p.revogado_em IS NULL
-        AND p.papel IN ('empresa', 'administrador'));
+        AND p.papel = 'empresa');
     IF da_pessoa IS NULL THEN
         RAISE EXCEPTION 'Só a conta Empresa faz isso.';
     END IF;
@@ -180,10 +205,6 @@ BEGIN
     -- a mesma frase para conta de outra empresa e para conta que nao existe: nao conta qual das duas
     IF NOT EXISTS (SELECT 1 FROM usuarios WHERE nome = alvo AND empresa_id = empresa_do_gestor(quem)) THEN
         RAISE EXCEPTION 'Não existe essa conta na sua empresa.';
-    END IF;
-    IF alvo <> quem AND EXISTS (SELECT 1 FROM papeis WHERE lower(usuario) = alvo
-                                AND papel = 'administrador' AND revogado_em IS NULL) THEN
-        RAISE EXCEPTION 'A conta do administrador do Oráculo não é gerida pela empresa.';
     END IF;
 END $$;
 -- para senha e exclusao: so funcionario. Quem tem papel perde o papel antes, em outro passo
@@ -234,7 +255,7 @@ BEGIN
     END IF;
     UPDATE papeis SET revogado_em = now()
     WHERE lower(usuario) = alvo AND papel = 'empresa' AND revogado_em IS NULL;
-    IF ligar THEN -- o papel e fixo: por aqui ninguem vira administrador do Oraculo
+    IF ligar THEN
         INSERT INTO papeis (usuario, papel) VALUES (alvo, 'empresa');
     END IF;
 END $$;
@@ -294,6 +315,144 @@ REVOKE ALL ON FUNCTION desconectar_banco(text),
     criar_subconta(text, text, text),
     criar_convite(text, text, integer), mudar_gestor(text, text, boolean),
     ativar_conta(text, text, boolean), mudar_acesso(text, text, boolean, jsonb) FROM PUBLIC;
+-- O QUE O ADMINISTRADOR FAZ na pagina /admin. Cada funcao confere aqui dentro que "quem" e administrador
+CREATE OR REPLACE FUNCTION conferir_administrador(quem text) RETURNS void
+LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM administradores WHERE email = quem AND desativado_em IS NULL) THEN
+        RAISE EXCEPTION 'Só o administrador do Oráculo faz isso.';
+    END IF;
+END $$;
+CREATE OR REPLACE FUNCTION mudar_papel_empresa(alvo text, ligar boolean) RETURNS boolean
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+DECLARE tem boolean := EXISTS (SELECT 1 FROM papeis WHERE lower(usuario) = alvo AND papel = 'empresa' AND revogado_em IS NULL);
+BEGIN
+    IF ligar AND NOT tem THEN
+        INSERT INTO papeis (usuario, papel) VALUES (alvo, 'empresa');
+    ELSIF tem AND NOT ligar THEN
+        UPDATE papeis SET revogado_em = now() WHERE lower(usuario) = alvo AND papel = 'empresa' AND revogado_em IS NULL;
+    END IF;
+    RETURN tem <> ligar;
+END $$;
+CREATE OR REPLACE FUNCTION admin_gerar_senha(quem text, alvo text, novo_hash text) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+BEGIN
+    PERFORM conferir_administrador(quem);
+    -- quem gerou aparece para a pessoa: o cargo, e nao o e-mail com que o administrador entra
+    UPDATE usuarios SET senha_hash = novo_hash, senha_provisoria = true, senha_gerada_em = now(),
+        senha_gerada_por = 'O administrador do Oráculo' WHERE nome = alvo AND desativado_em IS NULL;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Não existe conta ativa com esse e-mail.';
+    END IF;
+END $$;
+CREATE OR REPLACE FUNCTION admin_criar_conta(quem text, novo text, novo_hash text, dela bigint) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+BEGIN
+    PERFORM conferir_administrador(quem);
+    PERFORM conferir_empresa_ativa(dela);
+    PERFORM criar_conta(novo, novo_hash, dela, true);
+    PERFORM admin_gerar_senha(quem, novo, novo_hash);
+END $$;
+CREATE OR REPLACE FUNCTION conferir_empresa_ativa(numero bigint) RETURNS void
+LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM empresas WHERE id = numero AND desativada_em IS NULL) THEN
+        RAISE EXCEPTION 'Escolha uma empresa ativa.';
+    END IF;
+END $$;
+-- o formulario da conta, de uma vez: grava tudo ou nada
+CREATE OR REPLACE FUNCTION admin_salvar_conta(quem text, alvo text, o_apelido text, o_email text, e_empresa boolean, ativa boolean)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+BEGIN
+    PERFORM conferir_administrador(quem);
+    UPDATE usuarios SET apelido = o_apelido, desativado_em = CASE WHEN ativa THEN NULL ELSE coalesce(desativado_em, now()) END
+    WHERE nome = alvo;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Não existe essa conta.';
+    END IF;
+    PERFORM mudar_papel_empresa(alvo, e_empresa);
+    IF o_email <> alvo THEN
+        IF NOT ativa THEN
+            RAISE EXCEPTION 'Para trocar o e-mail, deixe a conta ativa.';
+        END IF;
+        IF EXISTS (SELECT 1 FROM lembrancas WHERE lower(usuario) = o_email)
+           OR EXISTS (SELECT 1 FROM papeis WHERE lower(usuario) = o_email) THEN
+            RAISE EXCEPTION 'nome com dono' USING ERRCODE = 'unique_violation';
+        END IF;
+        PERFORM trocar_email(alvo, o_email);
+    END IF;
+END $$;
+CREATE OR REPLACE FUNCTION admin_agir_nas_contas(quem text, alvos text[], acao text) RETURNS bigint
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE mudaram bigint;
+BEGIN
+    PERFORM conferir_administrador(quem);
+    IF acao IN ('ativar', 'desativar') THEN
+        UPDATE usuarios SET desativado_em = CASE WHEN acao = 'desativar' THEN now() END
+        WHERE nome = ANY (alvos) AND (desativado_em IS NULL) = (acao = 'desativar');
+        GET DIAGNOSTICS mudaram = ROW_COUNT;
+    ELSIF acao IN ('dar_empresa', 'tirar_empresa') THEN
+        SELECT count(*) FILTER (WHERE mudar_papel_empresa(nome, acao = 'dar_empresa')) INTO mudaram
+        FROM usuarios WHERE nome = ANY (alvos);
+    ELSE
+        RAISE EXCEPTION 'Essa ação não existe.';
+    END IF;
+    RETURN mudaram;
+END $$;
+CREATE OR REPLACE FUNCTION admin_apagar_conta(quem text, alvo text) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+BEGIN
+    PERFORM conferir_administrador(quem);
+    IF EXISTS (SELECT 1 FROM papeis WHERE lower(usuario) = alvo AND revogado_em IS NULL) THEN
+        RAISE EXCEPTION 'Esta é uma conta Empresa. Tire esse papel dela antes de apagar.';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM usuarios WHERE nome = alvo) THEN
+        RAISE EXCEPTION 'Não existe essa conta.';
+    END IF;
+    PERFORM apagar_conta(alvo);
+END $$;
+-- sem numero, cria. Devolve o numero da empresa
+CREATE OR REPLACE FUNCTION admin_salvar_empresa(quem text, numero bigint, o_nome text, ativa boolean) RETURNS bigint
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE dela bigint := numero;
+BEGIN
+    PERFORM conferir_administrador(quem);
+    IF EXISTS (SELECT 1 FROM empresas WHERE lower(nome) = lower(o_nome) AND id IS DISTINCT FROM numero) THEN
+        RAISE EXCEPTION 'Já existe uma empresa com esse nome.';
+    END IF;
+    IF numero IS NULL THEN
+        INSERT INTO empresas (nome) VALUES (o_nome) RETURNING id INTO dela;
+    END IF;
+    UPDATE empresas SET nome = o_nome, desativada_em = CASE WHEN ativa THEN NULL ELSE coalesce(desativada_em, now()) END
+    WHERE id = dela;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Não existe essa empresa.';
+    END IF;
+    RETURN dela;
+END $$;
+CREATE OR REPLACE FUNCTION admin_ativar_empresas(quem text, numeros bigint[], ligar boolean) RETURNS bigint
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE mudaram bigint;
+BEGIN
+    PERFORM conferir_administrador(quem);
+    UPDATE empresas SET desativada_em = CASE WHEN NOT ligar THEN now() END
+    WHERE id = ANY (numeros) AND (desativada_em IS NULL) <> ligar;
+    GET DIAGNOSTICS mudaram = ROW_COUNT;
+    RETURN mudaram;
+END $$;
+CREATE OR REPLACE FUNCTION admin_criar_convite(quem text, codigo text, dias integer, dela bigint) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+BEGIN
+    PERFORM conferir_administrador(quem);
+    PERFORM conferir_empresa_ativa(dela);
+    INSERT INTO convites (codigo_hash, expira_em, empresa_id, para_empresa)
+    VALUES (codigo, now() + make_interval(days => least(dias, 30)), dela, true);
+END $$;
+REVOKE ALL ON FUNCTION recusar_login_repetido(), conferir_administrador(text), mudar_papel_empresa(text, boolean),
+    conferir_empresa_ativa(bigint), admin_gerar_senha(text, text, text), admin_criar_conta(text, text, text, bigint),
+    admin_salvar_conta(text, text, text, text, boolean, boolean), admin_agir_nas_contas(text, text[], text),
+    admin_apagar_conta(text, text), admin_salvar_empresa(text, bigint, text, boolean),
+    admin_ativar_empresas(text, bigint[], boolean), admin_criar_convite(text, text, integer, bigint) FROM PUBLIC;
 """
 # regra do projeto: toda tabela nasce com indice para cada ligacao (REFERENCES) e para cada coluna usada
 # em busca. Chave primaria e UNIQUE ja criam o seu. test_seguranca confere
@@ -310,6 +469,13 @@ CREATE INDEX IF NOT EXISTS convites_por_validade ON convites (expira_em);
 CREATE INDEX IF NOT EXISTS convites_de_quem_usou ON convites (usado_por) WHERE usado_por IS NOT NULL;
 CREATE INDEX IF NOT EXISTS filtros_da_conta ON filtros_da_pessoa (usuario);
 CREATE INDEX IF NOT EXISTS conexoes_da_empresa ON conexoes (empresa_id, id);
+-- a busca da administracao procura um pedaco do texto em qualquer posicao
+CREATE INDEX IF NOT EXISTS usuarios_busca ON usuarios USING gin (nome gin_trgm_ops, apelido gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS empresas_busca ON empresas USING gin (nome gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS lembrancas_busca ON lembrancas USING gin (texto gin_trgm_ops, usuario gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS filtros_busca ON filtros_da_pessoa USING gin (usuario gin_trgm_ops, nome gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS convites_busca ON convites USING gin (usado_por gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS administradores_busca ON administradores USING gin (email gin_trgm_ops);
 """
 # as contas que ja existiam entram na primeira empresa e continuam vendo tudo, como antes
 PRIMEIRA_EMPRESA = """
@@ -328,7 +494,8 @@ END $$;
 # sem DELETE, e so a data de esquecimento pode mudar: o historico fica garantido
 # usuarios: o app troca a senha e o apelido; so cria conta e renomeia por funcoes, que conferem o
 # convite ou a empresa (e nunca remove nem reativa)
-# convites: o app so le; usar e criar, so pelas funcoes. O convite de conta Empresa so nasce no PC
+# convites: o app so le; usar e criar, so pelas funcoes. O de conta Empresa, so o administrador cria
+# administradores: o app confere o login e troca a senha; nunca cria nem reativa um
 # papeis: o app so le, para ninguem se promover pelo chat; o que o gestor pode fazer passa pelas
 # funcoes, que conferem a empresa dele
 PERMISSOES = (
@@ -338,7 +505,13 @@ PERMISSOES = (
     "GRANT SELECT ON convites TO {0}; "
     "GRANT SELECT ON papeis TO {0}; "
     "GRANT EXECUTE ON FUNCTION trocar_email(text, text) TO {0}; "
-    "GRANT EXECUTE ON FUNCTION apagar_conta(text) TO {0}; "
+    "REVOKE ALL ON FUNCTION apagar_conta(text) FROM {0}; "
+    "GRANT SELECT, UPDATE (senha_hash) ON administradores TO {0}; "
+    "GRANT EXECUTE ON FUNCTION admin_criar_conta(text, text, text, bigint), "
+    "admin_salvar_conta(text, text, text, text, boolean, boolean), admin_gerar_senha(text, text, text), "
+    "admin_apagar_conta(text, text), admin_agir_nas_contas(text, text[], text), "
+    "admin_salvar_empresa(text, bigint, text, boolean), admin_ativar_empresas(text, bigint[], boolean), "
+    "admin_criar_convite(text, text, integer, bigint) TO {0}; "
     "GRANT SELECT ON empresas, conexoes, filtros_da_pessoa TO {0}; "
     "GRANT EXECUTE ON FUNCTION criar_convite(text, text, integer), mudar_gestor(text, text, boolean), "
     "gerar_senha(text, text, text), apagar_subconta(text, text), criar_subconta(text, text, text), "

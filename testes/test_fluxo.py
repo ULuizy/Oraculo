@@ -25,7 +25,7 @@ from prompt_toolkit.output import DummyOutput
 
 from app import config
 from app.nucleo import (
-    armazem, banco, chat, contas, decisao, empresas, internet, memoria, modelo, usuarios,
+    armazem, banco, chat, contas, decisao, empresas, gestao, internet, memoria, modelo, usuarios,
 )
 from app.nucleo.conectores import TIPOS
 from app.terminal import area_de_transferencia, conversa, monitor
@@ -321,7 +321,8 @@ class TestaContas(unittest.TestCase):
         self._trocar(armazem, "esquecer_contas_do_windows")
         self.nome = self._trocar(usuarios, "mudar_apelido", side_effect=lambda conta, novo: novo)
         self.email = self._trocar(usuarios, "mudar_email", side_effect=lambda conta, novo: novo)
-        self.senha = self._trocar(usuarios, "redefinir_senha", return_value="hash")
+        self.senha = self._trocar(gestao, "gerar_senha", return_value="senha-provisoria")
+        self.da_empresa = self._trocar(empresas, "e_subconta", return_value=True)
 
     def _trocar(self, alvo, nome, **opcoes):
         troca = mock.patch.object(alvo, nome, **opcoes)
@@ -345,36 +346,37 @@ class TestaContas(unittest.TestCase):
             contas.tratar(f"/usuario {conta} email novo@exemplo.com")
             self.email.assert_called_with("eu@exemplo.com", "novo@exemplo.com")
 
-    def test_quem_nao_e_administrador_nao_mexe_na_conta_de_outro(self):
+    def test_quem_nao_e_empresa_nao_mexe_na_conta_de_outro(self):
         for campo in ("nome Bia", "email bia2@exemplo.com", "senha"):
             with self.subTest(campo=campo):
                 resposta = contas.tratar(f"/usuario bia@exemplo.com {campo}")
-                self.assertEqual(resposta.mostrar, contas.SO_O_ADMINISTRADOR)
+                self.assertEqual(resposta.mostrar, contas.SO_A_EMPRESA)
+        self.armazem.cargos, self.da_empresa.return_value = ["empresa"], False  # funcionario de outra empresa
+        self.assertEqual(contas.tratar("/usuario bia@exemplo.com senha").mostrar, contas.SO_A_EMPRESA)
         self.nada_mudou()
 
-    def test_administrador_muda_a_conta_de_qualquer_um(self):
-        self.armazem.cargos = ["administrador"]
+    def test_a_empresa_muda_a_conta_de_um_funcionario(self):
+        self.armazem.cargos = ["empresa"]
         contas.tratar("/usuario Bia@exemplo.com nome Bia Souza")
         self.nome.assert_called_with("bia@exemplo.com", "Bia Souza")
         contas.tratar("/usuario bia@exemplo.com email bia2@exemplo.com")
         self.email.assert_called_with("bia@exemplo.com", "bia2@exemplo.com")
 
     def test_senha_de_outro_aparece_uma_vez_e_nao_vai_para_o_historico(self):
-        self.armazem.cargos = ["administrador"]
+        self.armazem.cargos = ["empresa"]
         resposta = contas.tratar("/usuario bia@exemplo.com senha")
-        (conta, nova), _ = self.senha.call_args
-        self.assertEqual(conta, "bia@exemplo.com")
-        self.assertIn(nova, resposta.mostrar)
-        self.assertNotIn(nova, resposta.guardar)
+        self.senha.assert_called_once_with("bia@exemplo.com")
+        self.assertIn("senha-provisoria", resposta.mostrar)
+        self.assertNotIn("senha-provisoria", resposta.guardar)
 
     def test_ninguem_redefine_a_propria_senha_pelo_comando(self):
-        self.armazem.cargos = ["administrador"]
+        self.armazem.cargos = ["empresa"]
         for conta in ("eu", "eu@exemplo.com"):
             self.assertEqual(contas.tratar(f"/usuario {conta} senha").mostrar, contas.SENHA_PROPRIA)
         self.senha.assert_not_called()
 
-    def test_pela_web_o_administrador_tambem_pode(self):
-        self.armazem.cargos = ["administrador"]
+    def test_pela_web_a_empresa_tambem_pode(self):
+        self.armazem.cargos = ["empresa"]
         with armazem.como("eu@exemplo.com"):
             contas.tratar("/usuario bia@exemplo.com nome Bia")
         self.nome.assert_called_once()
@@ -393,14 +395,13 @@ class TestaContas(unittest.TestCase):
         self.assertIn("Ligue", contas.tratar("/usuario eu email a@b.com").mostrar)
 
     def test_no_terminal_nao_chama_o_modelo_e_guarda_so_o_que_vale(self):
-        self.armazem.cargos = ["administrador"]
+        self.armazem.cargos = ["empresa"]
         self._trocar(chat, "garantir_modelo", side_effect=AssertionError("nao era para usar"))
         historico = []
         with contextlib.redirect_stdout(io.StringIO()) as tela:
             conversa.atender("/usuario bia@exemplo.com senha", historico)
-        (_, nova), _ = self.senha.call_args
-        self.assertIn(nova, tela.getvalue())
-        self.assertNotIn(nova, str(historico))
+        self.assertIn("senha-provisoria", tela.getvalue())
+        self.assertNotIn("senha-provisoria", str(historico))
         self.assertEqual(len(historico), 2)
 
 

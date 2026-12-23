@@ -42,6 +42,7 @@ class SQLServer(Conector):
     funcoes = frozenset({
         "choose", "count_big", "datename", "difference", "patindex", "quotename", "square", "str",
         "string_split", "stdev", "stdevp", "var", "varp", "translate", "ltrim", "rtrim", "nchar", "log10",
+        "getutcdate", "sysutcdatetime", "switchoffset", "isdate", "isnumeric", "datalength",
     })
     regras = f"""- Limite as linhas com SELECT TOP n; não existe LIMIT. Para procurar texto, use LIKE; não existe ILIKE.
 - ORDER BY dentro de WITH ou subconsulta só com TOP. Não existe NULLS LAST.

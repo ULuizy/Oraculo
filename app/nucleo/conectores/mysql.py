@@ -25,6 +25,7 @@ class MySQL(Conector):
         "field", "find_in_set", "format", "greatest", "least", "makedate", "maketime", "period_add",
         "period_diff", "sec_to_time", "time_to_sec", "truncate", "ltrim", "rtrim", "mod", "ucase", "lcase",
         "mid", "bit_count", "std", "any_value", "yearweek", "microsecond", "from_days", "to_seconds",
+        "now", "sysdate", "weekday", "timediff", "unix_timestamp", "adddate", "subdate", "addtime", "subtime", "strcmp", "json_unquote",
     })
     regras = """- Para procurar texto, use LIKE. Não existe ILIKE, NULLS LAST nem FULL JOIN.
 - Nome com espaço vai entre crases (`Nome`). Texto vai entre aspas simples.

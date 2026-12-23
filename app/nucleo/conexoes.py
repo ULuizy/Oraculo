@@ -2,33 +2,46 @@
 
 Testar e conectar passam pelas mesmas conferencias: endereco de internet, SSL com certificado
 conferido e usuario que so le. A senha vai para o cofre e nunca volta para a tela.
+
+Ha dois jeitos: direto no banco, ou pelo Conector (veja conectores/por_conector.py).
 """
 
 import re
 import threading
 import time
 from typing import NamedTuple
+from urllib.parse import urlsplit
 
 from app.nucleo import armazem, banco, cofre, empresas, gestao, permissoes, usuarios
-from app.nucleo.conectores import TIPOS, Destino, rede
+from app.nucleo.conectores import TIPOS, Destino, por_conector, rede
 
 NOME_DE_SERVIDOR = re.compile(r"(?=.{1,253}$)[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*", re.I)
+CAMINHO_DO_SITE = re.compile(r"(/[\w.~-]+)*/?", re.ASCII)
+CHAVE_DO_CONECTOR = re.compile(r"[\w-]{32,200}", re.ASCII)
 MAXIMO_DO_NOME = 128  # caracteres de banco e usuario
 MAXIMO_DA_SENHA = 1000
 MAXIMO_DE_SCHEMAS = 50
 TENTATIVAS, JANELA = 20, 600  # por empresa, em segundos: a tela nao pode virar um varredor de enderecos
-COMO_CRIAR_LEITOR = {
+LEITOR = {
     "postgresql": """CREATE ROLE oraculo_leitura LOGIN PASSWORD 'troque-esta-senha';
 GRANT USAGE ON SCHEMA public TO oraculo_leitura;
-GRANT SELECT ON ALL TABLES IN SCHEMA public TO oraculo_leitura;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO oraculo_leitura;
--- repita as três últimas linhas para cada schema""",
+-- só algumas tabelas (o mais seguro):
+GRANT SELECT ON tabela1, tabela2 TO oraculo_leitura;
+-- ou todas, também as futuras:
+-- GRANT SELECT ON ALL TABLES IN SCHEMA public TO oraculo_leitura;
+-- ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO oraculo_leitura;""",
     "mysql": """CREATE USER 'oraculo_leitura'@'%' IDENTIFIED BY 'troque-esta-senha' REQUIRE SSL;
-GRANT SELECT, SHOW VIEW ON nome_do_banco.* TO 'oraculo_leitura'@'%';""",
+-- só algumas tabelas (o mais seguro), uma linha para cada:
+GRANT SELECT ON nome_do_banco.tabela1 TO 'oraculo_leitura'@'%';
+-- ou todas, também as futuras:
+-- GRANT SELECT, SHOW VIEW ON nome_do_banco.* TO 'oraculo_leitura'@'%';""",
     "sqlserver": """CREATE LOGIN oraculo_leitura WITH PASSWORD = 'Troque-esta-senha1';
 -- agora, dentro do banco da empresa:
 CREATE USER oraculo_leitura FOR LOGIN oraculo_leitura;
-ALTER ROLE db_datareader ADD MEMBER oraculo_leitura;""",
+-- só algumas tabelas (o mais seguro), uma linha para cada:
+GRANT SELECT ON dbo.tabela1 TO oraculo_leitura;
+-- ou todas, também as futuras:
+-- ALTER ROLE db_datareader ADD MEMBER oraculo_leitura;""",
 }
 
 _tentativas = {}
@@ -50,14 +63,20 @@ class Pedido(NamedTuple):
 def tipos():
     """O que a tela precisa saber de cada tipo de banco."""
     return [{"tipo": tipo, "nome": conector.nome, "porta": conector.porta, "banco_opcional": conector.banco_opcional,
-             "como_criar_leitor": COMO_CRIAR_LEITOR[tipo]} for tipo, conector in TIPOS.items()]
+             "pelo_conector": conector.pelo_conector, "como_criar_leitor": _como_criar_leitor(tipo, conector)}
+            for tipo, conector in TIPOS.items()]
+
+
+def _como_criar_leitor(tipo, conector):
+    # ao lado do banco o Conector pode entrar sem SSL: quem cifra o caminho pela internet e o HTTPS dele
+    return LEITOR[conector.tipo_la].replace(" REQUIRE SSL", "") if conector.pelo_conector else LEITOR[tipo]
 
 
 def resumo(empresa):
     """A conexao de hoje, sem a senha; None se nao ha."""
     conexao = empresas.conexao_de(empresa)
     return conexao and {
-        "tipo": conexao.tipo, "nome_do_tipo": TIPOS[conexao.tipo].nome, "host": conexao.host, "porta": conexao.porta,
+        "tipo": conexao.tipo, "nome_do_tipo": TIPOS[conexao.tipo].nome_na_tela, "host": conexao.host, "porta": conexao.porta,
         "banco": conexao.banco, "usuario": conexao.usuario, "schemas": conexao.schemas,
         "certificado_proprio": bool(conexao.certificado), "conectada_em": conexao.conectada_em.isoformat()}
 
@@ -74,10 +93,32 @@ def _texto_simples(texto, maximo):
     return len(texto) <= maximo and texto.isprintable()
 
 
+def _pelo_conector(pedido):
+    """So o endereco (https://site/caminho) e a chave: o resto quem sabe e o Conector."""
+    texto = pedido.host.strip()
+    try:
+        partes = urlsplit(texto if "://" in texto else f"https://{texto}")
+        site, porta = partes.hostname or "", partes.port or por_conector.PORTA
+    except ValueError:
+        partes, site, porta = None, "", 0
+    if partes and partes.scheme != "https":
+        raise usuarios.ContaRecusada("O endereço do Conector precisa começar com https://")
+    if (not NOME_DE_SERVIDOR.fullmatch(site) or not CAMINHO_DO_SITE.fullmatch(partes.path)
+            or partes.query or partes.fragment or "@" in partes.netloc):
+        raise usuarios.ContaRecusada("O endereço do Conector não parece certo. Ele é assim: https://seusite.com/oraculo-conector")
+    chave = pedido.senha.strip()
+    if chave and not CHAVE_DO_CONECTOR.fullmatch(chave):
+        raise usuarios.ContaRecusada("A chave do Conector não parece certa. Use a que esta tela gera.")
+    numero = "" if porta == por_conector.PORTA else f":{porta}"
+    return pedido._replace(host=f"https://{site}{numero}{partes.path}", porta=porta, banco="", usuario="", senha=chave, certificado="")
+
+
 def _conferir_campos(pedido):
     conector = TIPOS.get(pedido.tipo)
     if not conector:
         raise usuarios.ContaRecusada("Escolha o tipo do banco.")
+    if conector.pelo_conector:
+        return conector, _pelo_conector(pedido)
     pedido = pedido._replace(host=pedido.host.strip().lower(), banco=pedido.banco.strip(), usuario=pedido.usuario.strip())
     if not NOME_DE_SERVIDOR.fullmatch(pedido.host):
         raise usuarios.ContaRecusada("O endereço do servidor não parece certo. Ele é assim: banco.provedor.com")
@@ -97,7 +138,7 @@ def _com_o_que_ja_existe(pedido, conexao):
         return pedido._replace(certificado=rede.conferir_certificado(pedido.certificado))
     if not conexao or (pedido.tipo, pedido.host, pedido.porta, pedido.usuario) != (
             conexao.tipo, conexao.host, conexao.porta, conexao.usuario):
-        raise usuarios.ContaRecusada("Digite a senha do banco.")
+        raise usuarios.ContaRecusada("Digite a chave do Conector." if TIPOS[pedido.tipo].pelo_conector else "Digite a senha do banco.")
     return pedido._replace(senha=conexao.destino().senha,
                            certificado=rede.conferir_certificado(pedido.certificado) or conexao.certificado)
 
@@ -152,6 +193,6 @@ def contas_da_empresa():
 
 
 def _minha_empresa():
-    if not permissoes.pode(permissoes.GERIR_EMPRESA):  # antes de abrir qualquer conexao
+    if not permissoes.gere_a_empresa():  # antes de abrir qualquer conexao
         raise usuarios.ContaRecusada("Só a conta Empresa faz isso.")
     return empresas.atual().id

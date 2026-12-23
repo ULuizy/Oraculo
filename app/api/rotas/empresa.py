@@ -66,7 +66,7 @@ def apagar_conta(corpo: ContaParaApagar, sessao: SessaoDoGestor):
     alvo = usuarios.nome_padrao(corpo.usuario)
     with armazem.como(sessao.usuario):
         if usuarios.nome_padrao(corpo.confirmacao) != alvo:
-            raise usuarios.ContaRecusada(contas.CONFIRME_O_EMAIL)
+            raise usuarios.ContaRecusada(usuarios.CONFIRME_O_EMAIL)
         gestao.apagar(alvo)
         sessoes.encerrar_todas_de(alvo)
         return gestao.painel()

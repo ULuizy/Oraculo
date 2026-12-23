@@ -22,6 +22,7 @@ MAXIMO_DO_EMAIL = 254
 MAXIMO_DO_APELIDO = 40
 SEM_CONTA = "Não existe conta ativa com esse e-mail."
 EMAIL_EM_USO = "Esse e-mail já tem conta."
+CONFIRME_O_EMAIL = "Para apagar, digite o e-mail da conta exatamente como ele é."
 
 
 class ContaRecusada(Exception):
@@ -79,7 +80,7 @@ def validar_email(email):
         raise ContaRecusada("Use um e-mail, como nome@exemplo.com.")
 
 
-def _validar_senha(nome, senha):
+def validar_senha(nome, senha):
     """Recusa senha fraca, dizendo o que corrigir."""
     if not MINIMO_DA_SENHA <= len(senha) <= MAXIMO_DA_SENHA:
         raise ContaRecusada(f"A senha precisa de pelo menos {MINIMO_DA_SENHA} caracteres.")
@@ -92,15 +93,6 @@ def apelido(nome):
     with armazem.conexao() as conexao:
         linha = conexao.execute("SELECT apelido FROM usuarios WHERE nome = %s", (nome,)).fetchone()
     return linha[0] if linha else None
-
-
-def listar_contas():
-    """As contas ativas, para o administrador escolher de quem mexer."""
-    with armazem.conexao() as conexao:
-        linhas = conexao.execute(
-            "SELECT nome, coalesce(apelido, nome) FROM usuarios WHERE desativado_em IS NULL "
-            "ORDER BY nome").fetchall()
-    return [{"usuario": nome, "nome": exibicao} for nome, exibicao in linhas]
 
 
 def mudar_apelido(nome, novo):
@@ -116,19 +108,6 @@ def mudar_apelido(nome, novo):
     if not mudou:
         raise ContaRecusada(SEM_CONTA)
     return novo
-
-
-def redefinir_senha(nome, nova):
-    """Quem decide que pode (o administrador) e o chamador. Devolve o hash novo."""
-    senha_hash = hash_da_senha(nova)
-    with armazem.conexao() as conexao:
-        mudou = conexao.execute(
-            "UPDATE usuarios SET senha_hash = %s WHERE nome = %s AND desativado_em IS NULL",
-            (senha_hash, nome),
-        ).rowcount
-    if not mudou:
-        raise ContaRecusada(SEM_CONTA)
-    return senha_hash
 
 
 def mudar_email(antigo, novo):
@@ -147,15 +126,6 @@ def mudar_email(antigo, novo):
     return novo
 
 
-def apagar_conta(nome):
-    """Apaga a conta, a memoria e os papeis dela, sem volta. Quem decide que pode e o chamador."""
-    with armazem.conexao() as conexao:
-        try:
-            conexao.execute("SELECT apagar_conta(%s)", (nome,))
-        except psycopg.errors.RaiseException:
-            raise ContaRecusada("Não existe conta com esse e-mail.") from None
-
-
 def senha_provisoria(nome):
     """Se a senha foi gerada pela empresa e ainda nao trocada: {"por", "quando"}. Senao, None."""
     with armazem.conexao() as conexao:
@@ -168,7 +138,7 @@ def trocar_senha(nome, atual, nova):
     """A propria pessoa troca a senha. Devolve o hash novo."""
     if not conferir(nome, atual):
         raise SenhaAtualErrada("A senha atual não confere.")
-    _validar_senha(nome, nova)
+    validar_senha(nome, nova)
     if nova == atual:
         raise ContaRecusada("A senha nova precisa ser diferente da atual.")
     senha_hash = hash_da_senha(nova)
@@ -192,7 +162,7 @@ def cadastrar(nome, senha, convite):
     """Cria a conta que o convite permite e gasta o convite, tudo ou nada. Devolve o hash da senha."""
     nome = nome_padrao(nome)
     validar_email(nome)
-    _validar_senha(nome, senha)
+    validar_senha(nome, senha)
     senha_hash = hash_da_senha(senha)
     with armazem.conexao() as conexao:  # um erro aqui dentro desfaz o gasto do convite
         try:

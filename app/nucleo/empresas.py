@@ -97,9 +97,7 @@ def acesso(so_da_empresa=False):
 
 
 def e_subconta(alvo):
-    """A conta "alvo" e da empresa de quem fala, e nao e a do administrador do Oraculo?"""
+    """A conta "alvo" e da empresa de quem fala?"""
     with armazem.conexao() as conexao:
-        return conexao.execute(
-            "SELECT 1 FROM usuarios u WHERE u.nome = %s AND u.empresa_id = %s AND NOT EXISTS ("
-            "  SELECT 1 FROM papeis p WHERE lower(p.usuario) = u.nome AND p.papel = 'administrador' "
-            "  AND p.revogado_em IS NULL)", (alvo, atual().id)).fetchone() is not None
+        return conexao.execute("SELECT 1 FROM usuarios WHERE nome = %s AND empresa_id = %s",
+                               (alvo, atual().id)).fetchone() is not None

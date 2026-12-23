@@ -6,12 +6,12 @@
 | Python | 3.14.6 | linguagem do projeto | instalado no Windows (já existia) | PSF |
 | Ollama | 0.40.25 | roda o modelo de IA | `%LOCALAPPDATA%\Programs\Ollama` | MIT |
 | Node.js | 24.17.0 | montar a tela web (não é usado depois de montada) | instalado no Windows (já existia) | MIT |
-| PostgreSQL (portátil, EDB) | 15.20 | o banco do próprio Oráculo | `E:\llm\postgres` | PostgreSQL License |
+| PostgreSQL (portátil, EDB) | 15.20 | o banco do próprio Oráculo (usa a extensão `pg_trgm`, que já vem nele, para a busca da administração) | `E:\llm\postgres` | PostgreSQL License |
 
 ## Bibliotecas Python (em `E:\llm\.venv`, listadas no `requirements.txt`)
 | Biblioteca | Versão | Para quê | Licença |
 |---|---|---|---|
-| psycopg | 3.3.10 | o Python conversar com o PostgreSQL | LGPL 3.0 |
+| psycopg | 3.3.10 | o Python conversar com o PostgreSQL (o Conector, no servidor da empresa, tem as suas em `conector/requirements.txt`: mantenha as mesmas versões) | LGPL 3.0 |
 | psycopg-binary | 3.3.10 | partes compiladas do psycopg | LGPL 3.0 |
 | PyMySQL | 1.2.4 | conversar com MySQL e MariaDB | MIT |
 | python-tds | 1.17.1 | conversar com SQL Server | MIT |
@@ -54,7 +54,7 @@ As senhas geradas ficam em `E:\llm\.env`.
 | Biblioteca | Versão | Para quê | Licença |
 |---|---|---|---|
 | vue | 3.5.48 | a tela, dividida em peças | MIT |
-| vue-router | 5.7.6 | os endereços `/` e `/admin` | MIT |
+| vue-router | 5.7.6 | os endereços `/`, `/empresa` e `/admin` (cada lista, busca e ficha tem o seu) | MIT |
 | vite | 8.4.5 | monta a tela em `dist/` (só para programar) | MIT |
 | @vitejs/plugin-vue | 6.1.2 | ensina o Vite a ler arquivos `.vue` (só para programar) | MIT |
 

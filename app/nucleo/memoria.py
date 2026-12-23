@@ -1,6 +1,6 @@
 """A alma e a memoria do Oraculo.
 
-oraculo/ALMA.md     quem ele e e como fala (voce edita; na tela, so o administrador)
+oraculo/ALMA.md     quem ele e e como fala (voce edita, no arquivo ou na administracao)
 oraculo/MEMORIA.md  a memoria da empresa: anotacoes que voce escreve a mao (idem)
 oraculo/BANCO.md    como o banco da empresa se organiza (voce edita)
 banco "oraculo"     o que ele aprendeu nas conversas (veja armazem.py)
@@ -51,22 +51,26 @@ IDENTIDADE = (
 )
 
 
+class TextoRecusado(ValueError):
+    """A mensagem diz o que corrigir."""
+
+
 def ler(arquivo):
     # "utf-8-sig" aceita o arquivo salvo pelo Bloco de Notas
     return arquivo.read_text(encoding="utf-8-sig").strip() if arquivo.exists() else ""
 
 
-def da_empresa(arquivo):
-    """O mesmo arquivo, na pasta da empresa de quem fala."""
-    empresa = empresas.atual().id
+def da_empresa(arquivo, empresa=None):
+    """O mesmo arquivo, na pasta da empresa (se nao disser o numero, a de quem fala)."""
+    empresa = empresa or empresas.atual().id
     if empresa == empresas.DA_CASA:
         return arquivo
     return arquivo.parent / "empresas" / str(empresa) / arquivo.name
 
 
-def alma():
-    """A alma da empresa de quem fala; sem uma propria, o modelo (nunca a alma de outra empresa)."""
-    return ler(da_empresa(ARQUIVO_ALMA)) or ler(ARQUIVO_ALMA_PADRAO)
+def alma(empresa=None):
+    """A alma da empresa (a de quem fala, se nao disser); sem uma propria, o modelo (nunca a alma de outra empresa)."""
+    return ler(da_empresa(ARQUIVO_ALMA, empresa)) or ler(ARQUIVO_ALMA_PADRAO)
 
 
 def anotacoes(arquivo=None):
@@ -97,29 +101,38 @@ def lembrancas_em_texto():
     return _fatos_em_texto(armazem.listar())
 
 
+def nucleo_da_empresa(empresa=None):
+    return {"alma": alma(empresa), "anotacoes": ler(da_empresa(ARQUIVO_MEMORIA, empresa))}
+
+
 def retrato():
-    """O que a tela mostra: o nucleo da empresa (alma e anotacoes) e a memoria de quem fala."""
+    """O que a tela mostra: o nucleo da empresa e a memoria de quem fala."""
     ativas = armazem.listar()
     como_item = lambda tipo: [{"id": i.id, "texto": i.texto} for i in _de_tipo(ativas, tipo)]
-    return {"empresa": empresas.atual().nome, "alma": alma(), "anotacoes": ler(da_empresa(ARQUIVO_MEMORIA)),
+    return {"empresa": empresas.atual().nome, **nucleo_da_empresa(),
             "fatos": como_item("fato"), "jeitos": como_item("jeito")}
 
 
-def mudar_texto(nome, texto):
-    """Troca a alma ou as anotacoes pelo texto novo. A versao anterior fica guardada."""
+def conferir_texto(nome, texto):
+    """Levanta TextoRecusado se o texto nao serve para "nome" (alma ou anotacoes)."""
     if nome not in ("alma", "anotacoes"):
-        raise ValueError("Texto desconhecido.")
-    arquivo = da_empresa(ARQUIVO_ALMA if nome == "alma" else ARQUIVO_MEMORIA)
-    texto = texto.strip()
-    if len(texto) > MAXIMO_DO_TEXTO:
-        raise ValueError(f"O texto pode ter até {MAXIMO_DO_TEXTO} caracteres.")
-    if nome == "alma" and not texto:
-        raise ValueError("A alma não pode ficar vazia.")
-    antigo = arquivo.read_text(encoding="utf-8-sig") if arquivo.exists() else ""
-    if antigo.strip() == texto:
+        raise TextoRecusado("Texto desconhecido.")
+    if len(texto.strip()) > MAXIMO_DO_TEXTO:
+        raise TextoRecusado(f"O texto pode ter até {MAXIMO_DO_TEXTO} caracteres.")
+    if nome == "alma" and not texto.strip():
+        raise TextoRecusado("A alma não pode ficar vazia.")
+
+
+def mudar_texto(nome, texto, empresa=None):
+    """Troca a alma ou as anotacoes pelo texto novo. A versao anterior fica guardada."""
+    conferir_texto(nome, texto)
+    arquivo = da_empresa(ARQUIVO_ALMA if nome == "alma" else ARQUIVO_MEMORIA, empresa)
+    texto = texto.replace("\r\n", "\n").strip()
+    if nucleo_da_empresa(empresa)[nome] == texto:  # igual ao que ja vale, mesmo que venha do modelo
         return
+    antigo = arquivo.read_text(encoding="utf-8-sig") if arquivo.exists() else ""
     if antigo.strip():
-        pasta = da_empresa(PASTA_DAS_VERSOES)
+        pasta = da_empresa(PASTA_DAS_VERSOES, empresa)
         pasta.mkdir(parents=True, exist_ok=True)
         copia = pasta / f"{arquivo.stem}_{datetime.now():%Y%m%d_%H%M%S}{arquivo.suffix}"
         copia.write_text(antigo, encoding="utf-8")
@@ -133,16 +146,16 @@ def mudar_item(acao, item_id=None, tipo="fato", texto=""):
     """Inclui, troca ou esquece UMA lembranca. Nada e apagado: o antigo vai para o historico."""
     texto = " ".join(texto.split())
     if acao not in ("incluir", "trocar", "esquecer"):
-        raise ValueError("Ação desconhecida.")
+        raise TextoRecusado("Ação desconhecida.")
     if acao != "esquecer" and not texto:
-        raise ValueError("Escreva o texto.")
+        raise TextoRecusado("Escreva o texto.")
     if acao == "incluir":
         if tipo not in ARGUMENTO_DO_TIPO:
-            raise ValueError("O tipo é fato ou jeito.")
+            raise TextoRecusado("O tipo é fato ou jeito.")
         return guardar(**{ARGUMENTO_DO_TIPO[tipo]: [texto]}) or ["isso já estava guardado"]
     atual = next((item for item in armazem.listar() if item.id == item_id), None)
     if not atual:
-        raise ValueError("Essa lembrança não existe mais.")
+        raise TextoRecusado("Essa lembrança não existe mais.")
     if acao == "esquecer":
         return guardar(esquecer=[item_id])
     return guardar(esquecer=[item_id], **{ARGUMENTO_DO_TIPO[atual.tipo]: [texto]})

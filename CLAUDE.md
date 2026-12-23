@@ -37,24 +37,26 @@ Fase atual: protótipo no PC, no terminal e na web (FastAPI + Vue 3). Depois: se
 ```
 app/config.py
 app/nucleo/    chat.py (fluxo), decisao.py (o que consultar), modelo.py (LLM), banco.py (o Acesso de cada pessoa),
-               conectores/ (um arquivo por tipo de banco; rede.py: endereço e SSL), conexoes.py, cofre.py, internet.py, memoria.py, armazem.py,
-               usuarios.py (login), contas.py (/usuario), permissoes.py, administracao.py, servicos.py,
+               conectores/ (um arquivo por tipo de banco; rede.py: endereço e SSL; por_conector.py), conexoes.py, cofre.py, internet.py, memoria.py, armazem.py,
+               usuarios.py (login do chat), administradores.py (login do /admin), contas.py (/usuario), permissoes.py,
+               administracao.py (seções, listas e mudanças do /admin), servicos.py,
                atendimento.py (porta única para o chat), empresas.py, gestao.py (o que o gestor faz),
                validador.py, filtros.py
 app/terminal/  conversa.py (laço e comandos), janela.py, tela.py, monitor.py, area_de_transferencia.py
-app/api/       aplicacao.py (monta o FastAPI), rotas/ (conta, conversa, ia, administracao, empresa, banco), sessoes.py,
+app/api/       aplicacao.py (monta o FastAPI), rotas/ (conta, conversa, ia, administracao, empresa, banco), sessoes.py, sessoes_do_administrador.py,
                esquemas.py (Pydantic), transmissao.py (resposta aos poucos), protecao.py (CSP, limites)
                nucleo não importa terminal nem api
+conector/  o Conector, que a empresa instala ao lado do banco dela (conector.py: a porta; bancos.py: cada tipo; requirements.txt, Dockerfile, LEIA-ME.md); a tela entrega em .zip
 oraculo/   ALMA.md (personalidade; ALMA_PADRAO.md é o modelo das empresas novas), BANCO.md (o que são as tabelas que o modelo confunde),
            MEMORIA.md (anotações à mão; pessoal, fora do repositório)
 scripts/   instalar.py, preparar_banco.py (cluster e segredos do .env),
            preparar_memoria.py (banco "oraculo"), usuarios.py, empresas.py
-testes/    test_fluxo.py, test_api.py, test_seguranca.py, test_empresas.py, test_rede.py,
-           postgres_temporario.py (cluster com SSL só dos testes), avaliar_modelo.py
+testes/    test_fluxo.py, test_api.py, test_seguranca.py, test_empresas.py, test_administracao.py, test_conector.py, test_mysql.py, test_rede.py,
+           postgres_temporario.py (cluster com SSL só dos testes), conector_ligado.py (o Conector com HTTPS nos testes), avaliar_modelo.py
 dados/     cluster pg/, cópias, certificados/   (sensível)
 postgres/  PostgreSQL 15.20 portátil        .venv/  bibliotecas
 instalar.bat, iniciar.bat, parar.bat, web.bat, usuarios.bat, empresas.bat, requirements.txt
-E:\Frontend Oraculo\  tela web em Vue 3 + Vite, outro repositório: src/paginas, src/componentes (admin/),
+E:\Frontend Oraculo\  tela web em Vue 3 + Vite, outro repositório: src/paginas, src/componentes (empresa/), src/admin (o /admin inteiro),
            src/estado (dados divididos), src/alma (íris e céu), src/estilos, testes/. O servidor entrega dist/
 ```
 
@@ -115,8 +117,8 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
 - `app/api` escuta só em `127.0.0.1:8050`, entrega `dist/` e responde em linhas JSON (etapa, sql,
   aviso, texto, fim, memoria, erro). Reaproveita `chat.responder`, que roda numa thread; se a pessoa
   para ou fecha a aba, o modelo também para. `/docs` do FastAPI fica desligado de propósito.
-- Permissão nas rotas: `SessaoAtual` e `SessaoDoAdministrador` (`sessoes.py`). Rota nova usa uma delas.
-  Só `/api/eu` responde 200 com `null` sem login: um 401 ali aparecia como erro no console.
+- Permissão nas rotas: `SessaoAtual`, `SessaoDoGestor` e, no `/api/admin`, `AdministradorAtual`. Rota nova usa uma delas.
+  Só `/api/eu` e `/api/admin/eu` respondem 200 com `null` sem login: um 401 ali aparecia como erro no console.
 - Login por **e-mail** e senha (pedido do usuário, 21/12/2026); o banco guarda só o hash (scrypt
   com sal; SHA-256 nas contas antigas). Contas antigas com nome simples (`camila`) continuam
   entrando até ganharem e-mail (`usuarios.bat unir camila EMAIL`). Conta nova: convite
@@ -156,7 +158,12 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
   escuta, e cada chamada ao modelo perdia 2 s. As medidas de tempo antigas deste arquivo incluem isso.
 - O banco `oraculo` reaproveita até 4 conexões (`armazem.conexao`); abrir uma nova custava 27 ms por
   consulta. Antes de remover o banco num teste: `armazem.fechar_conexoes()`.
-- O painel é lido logo ao entrar e abre na hora; cada pedido pelo túnel custa cerca de 0,45 s.
+- **A tela só chama o servidor quando a pessoa clica (regra do usuário, 23/12/2026; vale também para o admin):** nada de
+  ler antes, por tempo ou "para atualizar". A única exceção é `/eu` (ou `/admin/eu`) ao abrir a página, para saber quem é.
+  O painel é lido ao abrir; se o Oráculo aprende algo, aparece "Atualizar". No admin, o menu vem junto com o login, as
+  contagens só na página de início (`/totais`) e as empresas do filtro junto com a lista. A estrutura do banco da empresa
+  só é lida se há filtro para mostrar ou em "Novo filtro". Medido no Chrome: 1 ou 2 chamadas por clique, 0 parado.
+  Cada pedido pelo túnel custa cerca de 0,45 s: na primeira vez, o painel mostra "Carregando…".
 - Conexão pelo túnel: o servidor manda um evento `vivo` a cada 10 s de silêncio (a tela ignora) e só
   fecha conexão parada depois de 120 s. **O efeito no túnel de verdade não foi medido.**
 - Só sinais reais: selo "Consultou o banco" (evento `sql`), âmbar "Respondendo sem consultar o
@@ -165,19 +172,22 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
 - Painel "Núcleo" (alma e memória; o usuário não gostou do primeiro, de grimório, e pediu
   "futurista e orgânico"): seções do `ALMA.md`/`MEMORIA.md` viram fragmentos numa veia de luz
   (`secoes()` em `src/texto.js`), memórias viram cápsulas que dissolvem ao esquecer, fundo de
-  membrana. Quando chega o evento `memoria` com o painel aberto, ele recarrega sozinho.
+  membrana. Quando chega o evento `memoria`, o painel oferece "Atualizar" (não recarrega sozinho).
 - Navegação (pedido do usuário, 21/12/2026): trilho fino à esquerda (`TrilhoLateral.vue`) com Alma e
   Memória (o painel abre colado nele; clicar de novo fecha) e, embaixo, a inicial da conta, que
   abre Trocar senha e Sair. O topo só tem a marca. No celular o trilho vira gaveta (botão ☰).
-- **Tela de administração** (`/admin`, pedido do usuário em 21/12/2026, "tipo o admin do Django"):
-  contas (ativas e desativadas) com busca, filtros e ordem; ficha com nome, e-mail, senha gerada
-  (mostrada uma vez, nunca para a própria conta), papéis com histórico e memória com as
-  esquecidas; convites sem o código. Rotas `/api/admin`, `/api/admin/conta`, `/api/admin/mudar`,
-  todas conferem `MUDAR_USUARIOS`; mudar usa `contas.mudar` (as mesmas regras do `/usuario`) e a
-  memória usa `/api/ia/memoria`. Nunca seleciona o hash da senha. Apagar conta: ver
-  "Segurança" (`/api/admin/apagar`). Desativar, criar convite e dar papel seguem só no PC (a aba "Só no PC" mostra os comandos).
-  "Sessão aberta" é sessão não vencida no servidor, não "online". As conversas não aparecem
-  porque não são guardadas.
+- **Administração** (`/admin`, refeita em 23/12/2026; pedido do usuário: "tudo parecendo o admin do Django, estrutura
+  robusta", e login de administrador que não entra no chat):
+  - Quem administra fica na tabela `administradores`, fora de `usuarios`. Um gatilho no banco impede o mesmo e-mail nos dois
+    lados. Cookie próprio (`oraculo_admin`, só em `/api/admin`; 2 h sem uso, 12 h no total) e contagem de senhas erradas à parte.
+    O login do chat responde o mesmo de um e-mail que não existe. **Não juntar os dois logins de novo.**
+  - `administracao.SECOES` descreve cada seção (colunas, filtros, ordem, busca, ações); a tela se desenha com isso
+    (`Lista.vue`, `FiltrosDaLista.vue`). Seção ou coluna nova: lá. Do pedido só entram valores; o que não existe dá 404.
+  - Mudanças: funções `admin_*` (`SECURITY DEFINER`), que recebem quem pede e conferem no banco (`conferir_administrador`).
+    Conta criada aqui é sempre Empresa. Convites, filtros, bancos e administradores: nunca mostrar código, hash, endereço ou senha.
+  - Busca, filtros, ordem e página ficam no endereço (`?q=&o=&p=`). A faixa verde (`anunciar`), onde sai a senha
+    gerada, some ao mudar de página: primeiro navega, depois avisa. `django.css` vale só dentro de `.dj`.
+  - **Não há "Ações recentes"** como no Django: seria auditoria, que o usuário mandou tirar. Só se ele pedir.
 - `/alma`, `/memoria` e `/quieto` são resolvidos na própria tela (abrem o painel; o quieto
   só esconde etapas e detalhes, guardado no navegador); não vão ao servidor.
 - Testada em 22/12/2026 num Chrome automático (computador e 360 px), com FastAPI e PostgreSQL de
@@ -199,6 +209,15 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
   superusuário não conecta por ninguém.
 - **SSL obrigatório, sem opção de desligar** (pedido do usuário): `verify-full` ou igual nos três tipos. `rede.py`
   recusa endereço interno e entrega o IP já conferido ao conector (o DNS não é consultado de novo).
+- **Dois jeitos de conectar (pedido do usuário, 23/12/2026): direto e pelo Conector**, para banco fechado, sem abrir porta.
+  Webhook, e não MCP: só o Oráculo fala com ele. PostgreSQL, MySQL/MariaDB e SQL Server (pedido dele). Cada tipo `conector_*` herda da
+  classe do banco e só troca o transporte (`por_conector.py`): "host" é o endereço inteiro e "senha" é a chave. Validador, filtros e schemas ficam no Oráculo e valem igual.
+  O Conector recebe só `{sql, maximo}`: mudança no Oráculo não obriga a empresa a reinstalar; manter assim.
+  Travas dele, sem depender do Oráculo: chave, um comando por vez, sessão de leitura (PostgreSQL e MySQL), 15 s e o usuário que só
+  lê. O SQL Server aceita vários comandos num pedido e não tem sessão de leitura: `bancos.SQLServer.proibido` confere o texto.
+  Cada resposta diz o tipo do banco, para a tela avisar se escolheram outro. Sem SSL, ele recusa banco na internet. HTTPS com autoridade pública, sem redirecionamento. O registro nunca guarda SQL, dados nem chave.
+  A chave nasce no navegador. **Não testado:** SQL Server de verdade, Docker, Nginx e um servidor de verdade (este PC não tem Docker).
+- `test_mysql.py` só roda com um MySQL ou MariaDB portátil: `ORACULO_MYSQL=pasta` (veja no arquivo). Rode-o ao mexer em `mysql.py`.
 - Tipo novo de banco: um arquivo em `conectores/`, com o dialeto do sqlglot, e entra em `TIPOS`. O usuário do banco que
   escreve é recusado (`poderes`). O SQL Server não tem sessão somente leitura.
 - Senha no cofre (AES-GCM, `CHAVE_DO_COFRE` no `.env`), presa à empresa. Senha em branco no formulário só vale para o mesmo
@@ -239,8 +258,8 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
   `auditoria` antiga ficou, sem uso e sem acesso do app: só apagar se ele pedir.
 - Mudou o acesso: `sessoes.recomecar_conversas_de` esvazia o histórico, que tinha dados antigos.
 - Migração feita no banco real em 23/12/2026; cópia de antes em `dados/oraculo_antes_das_empresas_*.sql`.
-- Testes (23/12/2026): 181 no servidor e 10 na tela, num PostgreSQL temporário com SSL; a aba Banco de dados foi
-  percorrida no Chrome com modelo de mentira (computador e 360 px). **Não testado:** MySQL, MariaDB e SQL Server de verdade
+- Testes (23/12/2026): 201 no servidor, mais 6 do `test_mysql.py` (passaram no MySQL 8.4 e no MariaDB 11.4 de verdade), e 11 na tela, num PostgreSQL temporário com SSL; a aba Banco de dados foi
+  percorrida no Chrome com modelo de mentira (computador e 360 px). A administração também, clara, escura e em 360 px. **Não testado:** SQL Server de verdade
   (só a recusa sem SSL, o validador e a forma do SQL), provedor na internet, modelo real com schemas, celular de verdade.
 
 ## Internet (`app/internet.py`)
@@ -289,14 +308,13 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
   (dita pelo usuário em 23/12/2026): cada empresa tem o seu núcleo (alma e anotações); a conta Empresa e os
   funcionários dela veem esse núcleo, e o de nenhuma outra.** Empresa sem alma própria usa `ALMA_PADRAO.md`, nunca a
   da primeira (`memoria.alma`). A memória aprendida é de cada conta, e a empresa não a vê.
-  Qualquer pessoa vê tudo isso da própria conta; só o administrador (ferramenta `EDITAR_IA`) vê
-  a memória de outros e altera alma, anotações e memória. O servidor confere em toda rota
-  (`/api/ia`, `/api/ia/texto`, `/api/ia/memoria`), não a tela. Salvar alma ou anotações grava o
-  arquivo e guarda a versão anterior em `oraculo/versoes_antigas/` (fora do git); memória:
-  incluir, trocar (esquece a antiga e grava a nova) e esquecer, pelo `memoria.guardar`. Nada é
+  Qualquer pessoa vê tudo isso da própria conta, **só leitura** (`/api/ia` nem recebe de quem). Quem altera é o
+  administrador, em `/admin` (alma e anotações na empresa; memória na seção Memórias). Salvar alma ou anotações grava o
+  arquivo e guarda a versão anterior em `oraculo/versoes_antigas/` (fora do git); trocar memória
+  esquece a antiga e grava a nova (`memoria.guardar`). Nada é
   apagado. As anotações aparecem a toda a empresa: não ponha nelas o que só o administrador deve ver.
   Não há registro de **quem** mudou.
-- O programa só escreve em `ALMA.md` e `MEMORIA.md` quando o administrador salva pela página Alma. As linhas `- ` do `MEMORIA.md`
+- O programa só escreve em `ALMA.md` e `MEMORIA.md` quando o administrador salva em `/admin`. As linhas `- ` do `MEMORIA.md`
   são lidas como anotações; exemplos ficam em `<!-- -->`, sem `- `.
 - Regras fixas (não inventar, somente leitura) ficam no código, não na alma.
 - Não há reorganização periódica da memória.
@@ -307,24 +325,22 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
   lê a empresa, e o usuário `chat_admin` (que existiu por engano) foi removido.
 - **Apagar: só uma conta inteira, só pela tela: o administrador, qualquer uma; o gestor, as dos
   funcionários da empresa dele** (pedidos do usuário em 21 e 23/12/2026; a regra antiga era "nunca"). `oraculo_app`
-  continua sem DELETE e TRUNCATE nas tabelas: só executa as funções `apagar_conta` e `apagar_subconta` (`SECURITY
-  DEFINER`), que tira a conta, a memória dela (também as esquecidas), os papéis e o e-mail dos
-  convites. `contas.apagar` exige o e-mail digitado, recusa a própria conta e quem tem papel
-  (senão viraria jeito de tirar papel pela web). Não tem volta. Fora isso, nada é apagado:
+  continua sem DELETE e TRUNCATE nas tabelas: só executa as funções `admin_apagar_conta` e `apagar_subconta` (`SECURITY
+  DEFINER`), que tiram a conta, a memória dela (também as esquecidas), os papéis e o e-mail dos
+  convites. As rotas exigem o e-mail digitado, e quem tem papel é recusado (tira-se o papel antes). Não tem volta. Fora isso, nada é apagado:
   esquecer memória e `usuarios.bat remover` (desativar) só marcam a data.
 - **Mudar dados de conta** (`app/contas.py`, comando `/usuario`, no terminal e na web; não passa
   pelo modelo, para a senha nova não ir para ele nem para o histórico): cada pessoa muda a própria
-  conta (nome de exibição, e-mail); o **administrador** muda a de qualquer um, e só ele redefine
-  a senha de outro (gerada e mostrada uma vez). A própria senha só por Trocar senha (menu da conta), que pede a
+  conta (nome de exibição, e-mail); a conta **Empresa**, a dos funcionários dela; o administrador, a de
+  qualquer um, só em `/admin`. A própria senha só por Trocar senha (menu da conta), que pede a
   atual. Trocar e-mail leva memória e papéis junto pela função `trocar_email` do banco `oraculo`
   (`SECURITY DEFINER`; só `oraculo_app` executa). **Administrador** só se
-  cria no PC e com o código: `usuarios.bat superusuario` (pedido do usuário, 23/12/2026). O código nasce em
-  `usuarios.bat codigo` (hash em `codigo_do_superusuario`, que o app não lê) e é pedido também para mexer na conta
-  de um superusuário, senão trocar a senha dela seria atalho. **O Claude nunca deve rodar `codigo`: o segredo é do usuário.**
+  cria no PC e com o código: `usuarios.bat superusuario` (também recupera a senha; `tirar-superusuario` desativa). O código nasce em
+  `usuarios.bat codigo` (hash em `codigo_do_superusuario`, que o app não lê). **O Claude nunca deve rodar `codigo`: o segredo é do usuário.**
   O papel Empresa também pode ser dado pela própria empresa a alguém dela.
-- **Administrador**: hoje, só a conta do e-mail do usuário (as antigas `luiz` e `luizh` foram
-  unidas), usada na web e no terminal. Papéis na tabela `papeis`; o app só lê. Ferramentas e
-  papéis em `app/permissoes.py` (o administrador recebe também as futuras).
+- **Administrador**: hoje, só o e-mail do usuário (`...43@gmail.com`), que não entra mais no chat. Para conversar, na web e no
+  terminal, ele usa a conta Empresa dele (`luizempresa@...`, empresa 2), que recebeu as memórias e a ligação com o Windows em
+  23/12/2026. O único papel que existe é `empresa` (`papeis`; o app só lê; `permissoes.py`).
 - O chat só lê: validador, sessão de leitura (15 s por consulta) e usuário do banco sem escrita.
 - Tabelas: todas as dos schemas escolhidos que o usuário do banco lê; colunas sensíveis ficam escondidas
   (`banco.COLUNAS_BLOQUEADAS`). Texto livre de tabelas de log e configuração pode conter
@@ -389,7 +405,7 @@ mais depois do resultado; se pesar, é o primeiro lugar para cortar. `avaliar_mo
 1. Testar o chat com o modelo real; anotar perguntas que o usuário quer que funcionem.
 2. Rodar `testes.avaliar_modelo` com o `gemma4:12b` e o `qwen3:8b`.
 3. Descrever no `oraculo/BANCO.md` as tabelas que o modelo confundir.
-4. Testar o chat web pelo túnel. 5. **IA na nuvem (GPT e Claude) junto com a local: a próxima tarefa.** 6. Testar MySQL e SQL Server de verdade. 7. Camada semântica por empresa.
+4. Instalar o Conector no servidor de homologação do usuário e testar. Testar o chat web pelo túnel. 5. **IA na nuvem (GPT e Claude) junto com a local: a próxima tarefa.** 6. Testar o SQL Server de verdade. 7. Camada semântica por empresa.
 
 ## Sobre este PC
 - O processador registra erro de hardware (WHEA 18) e o PC reinicia sozinho.

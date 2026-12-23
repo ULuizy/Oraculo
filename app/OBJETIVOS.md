@@ -27,7 +27,8 @@ próprios funcionários.
 
 - **Conta Empresa:** toda conta criada por convite ou no PC é de uma empresa. É de dentro dela que
   se criam, removem e gerenciam as subcontas dos funcionários.
-- **Superusuário:** cuida do sistema inteiro. Só se cria no PC, pelo prompt, por quem tem o código.
+- **Superusuário:** cuida do sistema inteiro em `/admin`, com login separado do chat e tela no formato do admin
+  do Django (23/12/2026). Só se cria no PC, pelo prompt, por quem tem o código.
 - **Núcleo da empresa:** cada empresa tem a sua alma e a sua memória. A empresa e os funcionários
   dela veem esse núcleo, e nunca o de outra. O que ele aprende com cada pessoa é só dela.
 - **Subcontas:** cada funcionário tem login próprio e vê só os dados que lhe correspondem.
@@ -42,7 +43,8 @@ modelo de mentira; falta usar com o modelo real.
 
 - **Banco pela tela (23/12/2026):** a empresa conecta o próprio banco na página Empresa e escolhe os
   schemas que a IA lê. PostgreSQL, MySQL/MariaDB e SQL Server; SSL obrigatório com certificado conferido;
-  senha cifrada. O superusuário não conecta mais. Falta testar MySQL e SQL Server num banco de verdade.
+  senha cifrada. Para banco fechado há o **Conector**, um programa que roda ao lado do banco e recebe as consultas por
+  HTTPS (os mesmos bancos; falta instalar num servidor de verdade e testar o SQL Server). O superusuário não conecta mais.
 
 ## 4. Modelo configurável por provedor
 

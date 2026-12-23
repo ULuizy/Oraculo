@@ -17,7 +17,7 @@ from app import config
 from app.api import aplicacao, protecao, sessoes, transmissao
 from app.api.rotas import conversa
 from app.nucleo import (
-    administracao, armazem, banco, chat, decisao, internet, memoria, modelo, usuarios,
+    armazem, banco, chat, decisao, empresas, gestao, internet, memoria, modelo, usuarios,
 )
 from testes.test_fluxo import ArmazemDeMentira, usar_empresa_de_mentira
 
@@ -187,32 +187,32 @@ class TestaApi(unittest.TestCase):
     def test_chama_a_pessoa_pelo_apelido(self):
         _, _, texto = self.pedir("/api/entrar", {"nome": "ana@exemplo.com", "senha": SENHA})
         self.assertEqual(json.loads(texto), {"usuario": "ana@exemplo.com", "nome": "Ana", "saudacao": sessoes.SAUDACAO.format(", Ana"),
-                                             "administrador": False, "gestor": False, "senha_provisoria": None})
+                                             "gestor": False, "senha_provisoria": None})
 
     def test_sem_apelido_mostra_o_e_mail_e_cumprimenta_sem_nome(self):
         self.apelidos.clear()
         _, _, texto = self.pedir("/api/entrar", {"nome": "ana@exemplo.com", "senha": SENHA})
         self.assertEqual(json.loads(texto), {"usuario": "ana@exemplo.com", "nome": "ana@exemplo.com", "saudacao": sessoes.SAUDACAO.format(""),
-                                             "administrador": False, "gestor": False, "senha_provisoria": None})
+                                             "gestor": False, "senha_provisoria": None})
 
-    def test_administrador_usa_o_comando_na_web_sem_chamar_o_modelo(self):
-        redefinidas = []
-        self._trocar(usuarios, "redefinir_senha", new=lambda conta, nova: redefinidas.append((conta, nova)))
-        self._trocar(armazem, "papeis", return_value=["administrador"])
+    def test_a_empresa_usa_o_comando_na_web_sem_chamar_o_modelo(self):
+        gerar = self._trocar(gestao, "gerar_senha", return_value="senha-provisoria")
+        self._trocar(empresas, "e_subconta", return_value=True)
+        self._trocar(armazem, "papeis", return_value=["empresa"])
         self._trocar(chat, "garantir_modelo", side_effect=AssertionError("o comando nao passa pelo modelo"))
         sessao = self.entrar()[1].split(";")[0]
         status, _, texto = self.pedir("/api/perguntar", {"pergunta": "/usuario bia@exemplo.com senha"}, sessao)
         eventos = [json.loads(linha) for linha in texto.splitlines()]
-        (conta, nova), = redefinidas
-        self.assertEqual((status, conta, [e["tipo"] for e in eventos]), (200, "bia@exemplo.com", ["texto", "fim"]))
-        self.assertIn(nova, eventos[0]["texto"])
+        gerar.assert_called_once_with("bia@exemplo.com")
+        self.assertEqual((status, [e["tipo"] for e in eventos]), (200, ["texto", "fim"]))
+        self.assertIn("senha-provisoria", eventos[0]["texto"])
         (sessao_aberta,) = sessoes.SESSOES.values()
-        self.assertNotIn(nova, str(sessao_aberta.historico))
+        self.assertNotIn("senha-provisoria", str(sessao_aberta.historico))
 
-    def test_quem_nao_e_administrador_nao_mexe_na_conta_de_outro_pela_web(self):
-        self._trocar(usuarios, "redefinir_senha", side_effect=AssertionError("nao pode"))
+    def test_quem_nao_e_empresa_nao_mexe_na_conta_de_outro_pela_web(self):
+        self._trocar(gestao, "gerar_senha", side_effect=AssertionError("nao pode"))
         status, _, texto = self.pedir("/api/perguntar", {"pergunta": "/usuario bia@exemplo.com senha"}, self.cookie())
-        self.assertIn("Só o administrador", json.loads(texto.splitlines()[0])["texto"])
+        self.assertIn("Só a conta Empresa", json.loads(texto.splitlines()[0])["texto"])
 
     def usar_memorias_por_conta(self):
         """Uma memoria de mentira para cada dono, escolhida por armazem.dono()."""
@@ -221,158 +221,25 @@ class TestaApi(unittest.TestCase):
             self._trocar(armazem, nome, new=lambda *a, _nome=nome, **k: getattr(
                 falsos[armazem.dono()], _nome)(*a, **k))
         self.senhas["bia@exemplo.com"] = usuarios.hash_da_senha(SENHA)
-        self._trocar(usuarios, "listar_contas", return_value=[
-            {"usuario": "ana@exemplo.com", "nome": "Ana"}, {"usuario": "bia@exemplo.com", "nome": "Bia"}])
         return falsos
 
     def ia(self, caminho, corpo, cookie):
         status, _, texto = self.pedir(f"/api/ia{caminho}", corpo, cookie)
         return status, json.loads(texto)
 
-    def test_pessoa_comum_ve_so_a_propria_alma_e_memoria_e_nao_altera(self):
+    def test_o_nucleo_e_so_de_quem_entrou_e_ninguem_muda_por_aqui(self):
         falsos = self.usar_memorias_por_conta()
         falsos["bia@exemplo.com"].mudar([], [("fato", "segredo da Bia")])
+        self._trocar(armazem, "papeis", return_value=["empresa"])
         cookie = self.cookie()
-        status, dados = self.ia("", {}, cookie)
-        self.assertEqual((status, dados["usuario"], dados["pode_alterar"], dados["pessoas"]),
-                         (200, "ana@exemplo.com", False, []))
-        self.assertEqual(dados["alma"], "Alma do projeto.")  # todos veem a alma que ja existe
-        for caminho, corpo in (("", {"usuario": "bia@exemplo.com"}),
-                               ("/texto", {"nome": "alma", "texto": "mude"}),
-                               ("/memoria", {"acao": "incluir", "texto": "x"})):
+        status, dados = self.ia("", {"usuario": "bia@exemplo.com"}, cookie)  # pedir a de outra pessoa nao adianta
+        self.assertEqual((status, dados["usuario"], dados["alma"]), (200, "ana@exemplo.com", "Alma do projeto."))
+        self.assertNotIn("segredo da Bia", str(dados))
+        for caminho, corpo in (("/texto", {"nome": "alma", "texto": "mude"}), ("/memoria", {"acao": "incluir", "texto": "x"})):
             with self.subTest(caminho=caminho):
-                self.assertEqual(self.ia(caminho, corpo, cookie)[0], 403)
+                self.assertIn(self.ia(caminho, corpo, cookie)[0], (404, 405))
         self.assertEqual(memoria.ler(memoria.ARQUIVO_ALMA), "Alma do projeto.")
-        self.assertEqual(falsos["ana@exemplo.com"].itens, [])
         self.assertEqual(self.pedir("/api/ia", {}, "")[0], 401)
-
-    def test_administrador_ve_e_muda_a_alma_e_a_memoria_de_qualquer_conta(self):
-        falsos = self.usar_memorias_por_conta()
-        self._trocar(armazem, "papeis", return_value=["administrador"])
-        cookie = self.cookie()
-        status, dados = self.ia("", {"usuario": "Bia@exemplo.com"}, cookie)
-        self.assertEqual((status, dados["usuario"], dados["pode_alterar"], len(dados["pessoas"])),
-                         (200, "bia@exemplo.com", True, 2))
-        _, dados = self.ia("/texto", {"nome": "alma", "texto": "Seja breve."}, cookie)
-        self.assertEqual(dados["alma"], "Seja breve.")  # vale para todos da empresa
-        _, dados = self.ia("/memoria", {"usuario": "bia@exemplo.com", "acao": "incluir",
-                                        "tipo": "fato", "texto": "Gosta de café"}, cookie)
-        self.assertEqual(dados["mudancas"], ["guardei: Gosta de café"])
-        self.assertEqual(memoria.ler(memoria.ARQUIVO_ALMA), "Seja breve.")
-        self.assertEqual(falsos["ana@exemplo.com"].itens, [])  # a memoria dela e a de cada um
-        ident = dados["fatos"][0]["id"]
-        _, dados = self.ia("/memoria", {"usuario": "bia@exemplo.com", "acao": "esquecer", "id": ident}, cookie)
-        self.assertEqual(dados["fatos"], [])
-
-    def test_a_tela_da_ia_recusa_pedido_ruim(self):
-        self.usar_memorias_por_conta()
-        self._trocar(armazem, "papeis", return_value=["administrador"])
-        cookie = self.cookie()
-        self.assertEqual(self.ia("", {"usuario": "sumida@exemplo.com"}, cookie)[0], 404)
-        for corpo in ({"acao": "apagar"}, {"acao": "incluir", "texto": ""}, {"acao": "esquecer", "id": "x"}):
-            with self.subTest(corpo=corpo):
-                self.assertEqual(self.ia("/memoria", corpo, cookie)[0], 400)
-        for corpo in ({"nome": "alma", "texto": "x" * (memoria.MAXIMO_DO_TEXTO + 1)},
-                      {"nome": "alma", "texto": " "}, {"nome": "outro", "texto": "x"}):
-            with self.subTest(corpo=corpo["nome"]):
-                self.assertEqual(self.ia("/texto", corpo, cookie)[0], 400)
-
-    def usar_administracao(self):
-        """Dados de mentira para a tela de administracao; devolve as mudancas feitas."""
-        feitas = []
-        self._trocar(administracao, "contas", return_value=[
-            {"usuario": "ana@exemplo.com", "nome": "Ana", "papeis": ["administrador"]},
-            {"usuario": "bia@exemplo.com", "nome": "Bia", "papeis": []}])
-        self._trocar(administracao, "convites", return_value=[{"situacao": "valido"}])
-        self._trocar(administracao, "historico_dos_papeis", return_value=[])
-        self._trocar(administracao, "memoria_completa", side_effect=lambda conta: [{"dono": conta}])
-        self._trocar(usuarios, "mudar_apelido", new=lambda conta, novo: feitas.append(("nome", conta, novo)) or novo)
-        self._trocar(usuarios, "mudar_email", new=lambda conta, novo: feitas.append(("email", conta, novo)) or novo)
-        self._trocar(usuarios, "redefinir_senha", new=lambda conta, nova: feitas.append(("senha", conta, nova)))
-        return feitas
-
-    def admin(self, caminho, corpo, cookie):
-        status, _, texto = self.pedir(f"/api/admin{caminho}", corpo, cookie)
-        return status, json.loads(texto)
-
-    def test_so_o_administrador_ve_e_usa_a_administracao(self):
-        feitas = self.usar_administracao()
-        cookie = self.cookie()
-        for caminho, corpo in (("", {}), ("/conta", {"usuario": "bia@exemplo.com"}),
-                               ("/mudar", {"usuario": "bia@exemplo.com", "campo": "senha"})):
-            with self.subTest(caminho=caminho):
-                self.assertEqual(self.admin(caminho, corpo, "")[0], 401)
-                self.assertEqual(self.admin(caminho, corpo, cookie)[0], 403)
-        self.assertEqual(feitas, [])
-        self.assertEqual(json.loads(self.pedir("/api/eu", cookie=cookie)[2])["administrador"], False)
-
-    def test_administrador_ve_tudo_e_muda_nome_e_mail_e_senha_de_outro(self):
-        feitas = self.usar_administracao()
-        self._trocar(armazem, "papeis", return_value=["administrador"])
-        cookie = self.cookie()
-        self.assertEqual(json.loads(self.pedir("/api/eu", cookie=cookie)[2])["administrador"], True)
-        status, dados = self.admin("", {}, cookie)
-        self.assertEqual((status, dados["eu"], len(dados["contas"]), dados["com_sessao"]),
-                         (200, "ana@exemplo.com", 2, ["ana@exemplo.com"]))
-        self.assertTrue(dados["so_no_pc"])
-        _, ficha = self.admin("/conta", {"usuario": "Bia@exemplo.com"}, cookie)
-        self.assertEqual(ficha["memoria"], [{"dono": "bia@exemplo.com"}])
-        _, ficha = self.admin("/mudar", {"usuario": "bia@exemplo.com", "campo": "senha"}, cookie)
-        (_, conta, senha), = feitas
-        self.assertEqual((conta, ficha["senha_nova"]), ("bia@exemplo.com", senha))
-        self.admin("/mudar", {"usuario": "bia@exemplo.com", "campo": "nome", "valor": "Beatriz"}, cookie)
-        _, ficha = self.admin("/mudar", {"usuario": "bia@exemplo.com", "campo": "email", "valor": "b@exemplo.com"}, cookie)
-        self.assertEqual((feitas[1:], ficha["usuario"]), ([("nome", "bia@exemplo.com", "Beatriz"),
-                                                          ("email", "bia@exemplo.com", "b@exemplo.com")], "b@exemplo.com"))
-        self.assertNotIn("senha_nova", ficha)  # a senha gerada so vem na resposta dela
-
-    def test_administracao_recusa_a_propria_senha_e_campo_desconhecido(self):
-        feitas = self.usar_administracao()
-        self._trocar(armazem, "papeis", return_value=["administrador"])
-        cookie = self.cookie()
-        for corpo in ({"usuario": "ana@exemplo.com", "campo": "senha"},
-                      {"usuario": "bia@exemplo.com", "campo": "papel", "valor": "administrador"}):
-            with self.subTest(corpo=corpo):
-                self.assertEqual(self.admin("/mudar", corpo, cookie)[0], 400)
-        self.assertEqual(feitas, [])
-
-    def test_mudar_o_proprio_email_na_administracao_nao_derruba_a_sessao(self):
-        self.usar_administracao()
-        self._trocar(armazem, "papeis", return_value=["administrador"])
-        cookie = self.cookie()
-        self.senhas["ana.nova@exemplo.com"] = self.senhas["ana@exemplo.com"]  # o que o banco faria
-        self.admin("/mudar", {"usuario": "ana@exemplo.com", "campo": "email", "valor": "ana.nova@exemplo.com"}, cookie)
-        del self.senhas["ana@exemplo.com"]
-        self.assertEqual(self.quem_entrou(cookie), "ana.nova@exemplo.com")
-        (sessao,) = sessoes.SESSOES.values()
-        self.assertEqual(sessao.usuario, "ana.nova@exemplo.com")
-
-    def test_administrador_apaga_conta_so_com_o_e_mail_digitado(self):
-        self.usar_administracao()
-        self._trocar(armazem, "papeis", side_effect=lambda: ["administrador"] if armazem.dono() == "ana@exemplo.com" else [])
-        apagadas = []
-        self._trocar(usuarios, "apagar_conta", new=apagadas.append)
-        cookie = self.cookie()
-        self.senhas["bia@exemplo.com"] = usuarios.hash_da_senha(SENHA)
-        sessao_da_bia = self.entrar(nome="bia@exemplo.com")[1].split(";")[0]
-        for corpo in ({"usuario": "bia@exemplo.com", "confirmacao": "bia@exemplo"},  # errado
-                      {"usuario": "ana@exemplo.com", "confirmacao": "ana@exemplo.com"}):  # a propria
-            with self.subTest(corpo=corpo):
-                self.assertEqual(self.admin("/apagar", corpo, cookie)[0], 400)
-        self.assertEqual(self.admin("/apagar", {"usuario": "bia@exemplo.com", "confirmacao": "bia@exemplo.com"},
-                                    sessao_da_bia)[0], 403)  # pessoa comum nao apaga
-        status, dados = self.admin("/apagar", {"usuario": "bia@exemplo.com", "confirmacao": " Bia@Exemplo.com "}, cookie)
-        self.assertEqual((status, dados, apagadas), (200, {"apagada": "bia@exemplo.com"}, ["bia@exemplo.com"]))
-        self.assertNotIn("bia@exemplo.com", {sessao.usuario for sessao in sessoes.SESSOES.values()})
-
-    def test_nao_apaga_quem_tem_papel(self):
-        self.usar_administracao()
-        self._trocar(armazem, "papeis", return_value=["administrador"])  # todos sao administradores
-        self._trocar(usuarios, "apagar_conta", side_effect=AssertionError("nao pode"))
-        status, dados = self.admin("/apagar", {"usuario": "bia@exemplo.com", "confirmacao": "bia@exemplo.com"},
-                                   self.cookie())
-        self.assertEqual(status, 400)
-        self.assertIn("revogar", dados["erro"])
 
     def test_cookie_protegido(self):
         status, cookie = self.entrar()
@@ -403,7 +270,8 @@ class TestaApi(unittest.TestCase):
         status, cabecalhos, texto = self.pedir("/")
         self.assertEqual((status, texto), (200, "<p>tela</p>"))
         self.assertIn("default-src 'self'", cabecalhos["Content-Security-Policy"])
-        self.assertEqual(self.pedir("/admin")[2], "<p>tela</p>")  # a mesma pagina; o Vue decide
+        for caminho in ("/admin", "/admin/contas/bia@exemplo.com", "/empresa"):  # a mesma pagina; o Vue decide
+            self.assertEqual(self.pedir(caminho)[2], "<p>tela</p>")
         _, cabecalhos, _ = self.pedir("/assets/tela.js")
         self.assertIn("text/javascript", cabecalhos["Content-Type"])
         for caminho in ("/.env", "/../.env", "/docs", "/openapi.json", "/assets/../ALMA.md",
