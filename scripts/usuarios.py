@@ -1,26 +1,36 @@
-"""Cria e remove quem pode entrar no chat pela web, e da os papeis.
+"""Cria e remove quem pode entrar no chat pela web, e da os papeis. So existe aqui, no PC.
 
-usuarios.bat convite        gera um codigo para UMA pessoa criar a conta na tela
-usuarios.bat criar EMAIL    cria (ou troca a senha) e mostra a senha UMA vez
-usuarios.bat remover NOME   bloqueia; quem estava dentro sai na hora
+Toda conta criada aqui e a conta de uma EMPRESA. As dos funcionarios, a propria empresa cria, na
+pagina Empresa da tela.
+
+usuarios.bat convite EMPRESA          gera um codigo para a empresa criar a conta dela na tela
+usuarios.bat criar EMAIL EMPRESA      cria a conta da empresa e mostra a senha UMA vez
+usuarios.bat criar EMAIL              conta que ja existe: gera outra senha
+      EMPRESA e o nome dela. Se ainda nao existe, e cadastrada, sem banco (empresas.bat conectar).
+
+usuarios.bat codigo                   cria o codigo do superusuario, ou troca (pede o atual)
+usuarios.bat superusuario EMAIL       cria um superusuario, ou promove a conta (pede o codigo)
+      Mexer na conta de um superusuario por aqui tambem pede o codigo.
+
 usuarios.bat listar
-
-usuarios.bat permitir PAPEL NOME   ex.: permitir administrador luiz
+usuarios.bat remover NOME             bloqueia; quem estava dentro sai na hora
+usuarios.bat liberar EMAIL            a pessoa passa a ver todos os dados da empresa dela
+usuarios.bat permitir empresa EMAIL   a conta passa a gerir a empresa em que esta
 usuarios.bat revogar PAPEL NOME
-No terminal, o nome e o do usuario do Windows; na web, o da conta.
-
-usuarios.bat unir ANTIGO EMAIL   passa a conta, a memoria e os papeis de ANTIGO para o EMAIL
-usuarios.bat vincular EMAIL      o terminal deste PC passa a ser essa conta
+usuarios.bat unir ANTIGO EMAIL        passa a conta, a memoria e os papeis de ANTIGO para o EMAIL
+usuarios.bat vincular EMAIL           o terminal deste PC passa a ser essa conta
 """
 
 import getpass
 import secrets
 import sys
 
-from app.nucleo import armazem, permissoes, servicos, usuarios
+import psycopg
+
+from app.nucleo import armazem, empresas, gestao, permissoes, servicos, usuarios
 from scripts import preparar_banco as preparo
 
-DIAS_DO_CONVITE = 7
+CODIGO_ERRADO = "O código do superusuário não confere. Nada foi mudado."
 
 
 def _executar(sql, parametros=()):
@@ -29,24 +39,94 @@ def _executar(sql, parametros=()):
         return cursor.fetchall() if cursor.description else cursor.rowcount
 
 
-def criar(nome):
-    """Devolve a senha nova."""
-    usuarios.validar_email(usuarios.nome_padrao(nome))
+def numero_da_empresa(empresa):
+    """O numero de uma empresa ativa, pelo nome ou numero."""
+    achadas = _executar("SELECT id FROM empresas WHERE desativada_em IS NULL AND %s IN (id::text, lower(nome))",
+                        (empresa.strip().casefold(),))
+    if not achadas:
+        raise SystemExit(f"Não achei a empresa {empresa}. Veja: empresas.bat listar")
+    return achadas[0][0]
+
+
+def empresa_da_conta(nome):
+    """O numero da empresa, cadastrando-a (sem banco) se o nome e novo."""
+    nome = " ".join(nome.split())
+    if not nome:  # nunca escolher por conta propria: a conta mandaria na empresa errada
+        raise SystemExit("Diga o nome da empresa. Veja as que existem: empresas.bat listar")
+    if nome.isdigit() or _executar("SELECT 1 FROM empresas WHERE lower(nome) = %s", (nome.casefold(),)):
+        return numero_da_empresa(nome)
+    return _executar("INSERT INTO empresas (nome) VALUES (%s) RETURNING id", (nome,))[0][0]
+
+
+def criar(nome, empresa=""):
+    """Cria a conta de uma empresa ou, se a conta ja existe, troca a senha. Devolve a senha nova."""
+    nome = usuarios.nome_padrao(nome)
+    usuarios.validar_email(nome)
     senha = secrets.token_urlsafe(12)
-    _executar(
-        "INSERT INTO usuarios (nome, senha_hash) VALUES (%s, %s) ON CONFLICT (nome) "
-        "DO UPDATE SET senha_hash = EXCLUDED.senha_hash, desativado_em = NULL",
-        (usuarios.nome_padrao(nome), usuarios.hash_da_senha(senha)),
-    )
+    senha_hash = usuarios.hash_da_senha(senha)
+    if not _executar("UPDATE usuarios SET senha_hash = %s, senha_provisoria = false, desativado_em = NULL "
+                     "WHERE nome = %s", (senha_hash, nome)):
+        try:
+            _executar("SELECT criar_conta(%s, %s, %s, true)", (nome, senha_hash, empresa_da_conta(empresa)))
+        except psycopg.errors.UniqueViolation:
+            raise usuarios.ContaRecusada("Esse e-mail já tem memória ou papéis guardados. Use outro.") from None
     return senha
 
 
-def convidar():
-    """Devolve um codigo de convite novo."""
+def _confere_codigo(codigo):
+    """True ou False; None se ainda nao ha codigo."""
+    guardado = _executar("SELECT codigo_hash FROM codigo_do_superusuario WHERE trocado_em IS NULL")
+    return usuarios.senha_confere(codigo.strip(), guardado[0][0]) if guardado else None
+
+
+def criar_codigo(atual=""):
+    """Sorteia o codigo do superusuario e o devolve. Se ja ha um, so quem o tem pode trocar."""
+    if _confere_codigo(atual) is False:
+        raise SystemExit(CODIGO_ERRADO)
+    novo = secrets.token_urlsafe(24)
+    with preparo.conectar_admin(armazem.NOME_BANCO) as conexao, conexao.transaction():
+        conexao.execute("UPDATE codigo_do_superusuario SET trocado_em = now() WHERE trocado_em IS NULL")
+        conexao.execute("INSERT INTO codigo_do_superusuario (codigo_hash) VALUES (%s)",
+                        (usuarios.hash_da_senha(novo),))
+    return novo
+
+
+def exigir_codigo(codigo):
+    confere = _confere_codigo(codigo)
+    if confere is None:
+        raise SystemExit("Ainda não há código do superusuário. Crie antes: usuarios.bat codigo")
+    if not confere:
+        raise SystemExit(CODIGO_ERRADO)
+
+
+def e_superusuario(nome):
+    return bool(_executar("SELECT 1 FROM papeis WHERE lower(usuario) = %s AND papel = %s AND revogado_em IS NULL",
+                          (usuarios.nome_padrao(nome), permissoes.ADMINISTRADOR)))
+
+
+def criar_superusuario(email, codigo):
+    """Devolve a senha da conta nova, ou None se a conta ja existia (a senha dela continua)."""
+    exigir_codigo(codigo)
+    email = usuarios.nome_padrao(email)
+    ativa = _executar("SELECT 1 FROM usuarios WHERE nome = %s AND desativado_em IS NULL", (email,))
+    senha = None if ativa else criar(email, str(empresas.DA_CASA))
+    permitir(permissoes.ADMINISTRADOR, email)
+    return senha
+
+
+def liberar(nome):
+    """A pessoa ve tudo da empresa dela. Devolve False se nao ha essa conta ativa."""
+    return bool(_executar("UPDATE usuarios SET ve_tudo = true WHERE nome = %s AND desativado_em IS NULL",
+                          (usuarios.nome_padrao(nome),)))
+
+
+def convidar(empresa):
+    """Devolve um codigo novo, com que a empresa cria a conta dela na tela."""
     codigo = secrets.token_urlsafe(9)
     _executar(
-        "INSERT INTO convites (codigo_hash, expira_em) VALUES (%s, now() + make_interval(days => %s))",
-        (usuarios.hash_do_convite(codigo), DIAS_DO_CONVITE),
+        "INSERT INTO convites (codigo_hash, expira_em, empresa_id, para_empresa) "
+        "VALUES (%s, now() + make_interval(days => %s), %s, true)",
+        (usuarios.hash_do_convite(codigo), gestao.DIAS_DO_CONVITE, empresa_da_conta(empresa)),
     )
     return codigo
 
@@ -84,8 +164,8 @@ def unir(antigo, email):
                 "UPDATE usuarios SET nome = %s, apelido = coalesce(apelido, initcap(%s)) "
                 "WHERE nome = %s", (email, antigo, antigo))
         elif email not in existe:
-            raise SystemExit(f"Não existe a conta {email}. Crie com: usuarios.bat criar {email}")
-        for tabela in ("lembrancas", "papeis"):
+            raise SystemExit(f"Não existe a conta {email}. Crie com: usuarios.bat criar {email} EMPRESA")
+        for tabela in ("lembrancas", "papeis", "filtros_da_pessoa"):
             conexao.execute(
                 f"UPDATE {tabela} SET usuario = %s WHERE lower(usuario) = %s", (email, antigo))
         conexao.execute(  # fica o papel concedido por ultimo
@@ -129,37 +209,87 @@ def listar_papeis():
     )
 
 
-def main(argumentos):
+def _dizer_empresa(nome):
+    """Mostra em que empresa a conta manda: um nome digitado errado cria outra."""
+    (nome, conectada, contas), = _executar(
+        "SELECT nome, banco IS NOT NULL, (SELECT count(*) FROM usuarios u WHERE u.empresa_id = e.id) "
+        "FROM empresas e WHERE id = %s", (numero_da_empresa(nome),))
+    print(f"Empresa: {nome} ({contas} conta(s), {'com' if conectada else 'ainda sem'} banco conectado)")
+
+
+def _pedir_codigo(pergunta="Código do superusuário"):
+    return getpass.getpass(f"{pergunta} (não aparece enquanto você digita): ")
+
+
+def _mostrar_senha(nome, senha):
+    print(f"Usuário: {usuarios.nome_padrao(nome)}\nSenha:   {senha}\nAnote agora: ela não é mostrada de novo.")
+
+
+def _separar(argumentos):
+    """(acao, primeiro, resto): o "primeiro" e o papel, a conta antiga ou o e-mail de quem tem mais dados."""
     acao, *resto = argumentos or [""]
-    papel = resto.pop(0) if acao in ("permitir", "revogar") and resto else ""
-    antigo = resto.pop(0) if acao == "unir" and resto else ""
-    nome = " ".join(resto).strip()
-    da_papel = acao in ("permitir", "revogar")
-    pede_nome = da_papel or acao in ("criar", "remover", "unir", "vincular")
-    if (not (pede_nome or acao in ("listar", "convite")) or (pede_nome and len(nome) < 2)
-            or (da_papel and papel not in permissoes.PAPEIS) or (acao == "unir" and not antigo)):
-        raise SystemExit(f"{__doc__}\nPapéis: {', '.join(permissoes.PAPEIS)}")
+    primeiro = resto.pop(0) if acao in ("permitir", "revogar", "unir", "criar") and resto else ""
+    return acao, primeiro, " ".join(resto).strip()
+
+
+def _uso_certo(acao, primeiro, resto):
+    papeis = {"permitir": (permissoes.EMPRESA,), "revogar": permissoes.PAPEIS}  # administrador: superusuario
+    if acao in papeis:
+        return primeiro in papeis[acao] and bool(resto)
+    if acao == "unir":
+        return bool(primeiro and resto)
+    if acao == "criar":
+        return bool(primeiro)
+    return acao in ("listar", "codigo") or (
+        acao in ("convite", "superusuario", "liberar", "remover", "vincular") and bool(resto))
+
+
+def _mexe_em_superusuario(acao, primeiro, resto):
+    """Sem isto, trocar a senha de um superusuario seria um atalho para virar um sem o codigo."""
+    contas = {"criar": [primeiro], "unir": [primeiro, resto], "vincular": [resto], "remover": [resto],
+              "revogar": [resto] if primeiro == permissoes.ADMINISTRADOR else []}
+    return any(e_superusuario(conta) for conta in contas.get(acao, []))
+
+
+def main(argumentos):
+    acao, primeiro, resto = _separar(argumentos)
+    if not _uso_certo(acao, primeiro, resto):
+        raise SystemExit(__doc__)
     if not servicos.banco_ligado():
         servicos.ligar_banco()
+    if _mexe_em_superusuario(acao, primeiro, resto):
+        exigir_codigo(_pedir_codigo())
     if acao == "convite":
-        print(f"Convite: {convidar()}\nVale para uma pessoa, por {DIAS_DO_CONVITE} dias.")
+        codigo = convidar(resto)
+        _dizer_empresa(resto)
+        print(f"Convite: {codigo}\nCria a conta dessa empresa. Vale uma vez, por {gestao.DIAS_DO_CONVITE} dias.")
     elif acao == "criar":
-        senha = criar(nome)
-        print(f"Usuário: {usuarios.nome_padrao(nome)}\nSenha:   {senha}\n"
-              "Anote agora: ela não é mostrada de novo.")
+        _mostrar_senha(primeiro, criar(primeiro, resto))
+        if resto:
+            _dizer_empresa(resto)
+    elif acao == "codigo":
+        novo = criar_codigo("" if _confere_codigo("") is None else _pedir_codigo("Código atual"))
+        print(f"Código do superusuário: {novo}\nGuarde num lugar seguro, fora deste PC: ele não é mostrado de novo.")
+    elif acao == "superusuario":
+        senha = criar_superusuario(resto, _pedir_codigo())
+        print(f"{usuarios.nome_padrao(resto)} agora é superusuário (papel administrador).")
+        if senha:
+            _mostrar_senha(resto, senha)
+    elif acao == "liberar":
+        print("Liberado: vê todos os dados da empresa." if liberar(resto) else "Não achei essa conta ativa.")
     elif acao == "unir":
-        unir(antigo, nome)
-        print(f"{antigo} agora é {usuarios.nome_padrao(nome)}.")
+        unir(primeiro, resto)
+        print(f"{primeiro} agora é {usuarios.nome_padrao(resto)}.")
     elif acao == "vincular":
-        print(f"O terminal ({getpass.getuser()}) agora é {usuarios.nome_padrao(nome)}."
-              if vincular(nome) else "Não achei essa conta ativa.")
+        print(f"O terminal ({getpass.getuser()}) agora é {usuarios.nome_padrao(resto)}."
+              if vincular(resto) else "Não achei essa conta ativa.")
     elif acao == "remover":
-        print("Removido." if remover(nome) else "Não achei esse usuário ativo.")
+        print("Removido." if remover(resto) else "Não achei esse usuário ativo.")
     elif acao == "permitir":
-        permitir(papel, nome)
-        print(f"{usuarios.nome_padrao(nome)} agora é {papel}.")
+        permitir(primeiro, resto)
+        print(f"{usuarios.nome_padrao(resto)} agora é {primeiro}.")
     elif acao == "revogar":
-        print("Revogado." if revogar(papel, nome) else "Essa pessoa não tinha esse papel.")
+        print("Revogado." if revogar(primeiro, resto) else "Essa pessoa não tinha esse papel.")
     else:
         for usuario, apelido, no_windows, ativo in listar():
             extras = [apelido and f"chamado de {apelido}", no_windows and f"terminal: {no_windows}",

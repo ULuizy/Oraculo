@@ -8,9 +8,11 @@ O servidor é em **Python com FastAPI** (esta pasta) e a tela é em **Vue 3**
 (`E:\Frontend Oraculo`, com README próprio).
 
 ```
-pergunta → precisa do banco?
-             não → o modelo responde direto
-             sim → escolhe tabelas → escreve o SQL → banco → resposta
+pergunta → a IA decide o que consultar
+             nada     → responde direto
+             banco    → escolhe tabelas → escreve o SQL → consulta
+             internet → monta a busca → lê as páginas
+           com o resultado, ela decide se falta algo → resposta
 ```
 
 ## Sumário
@@ -22,6 +24,7 @@ pergunta → precisa do banco?
 - [Testes](#testes)
 - [Pastas](#pastas)
 - [Contas e administrador](#contas-e-administrador)
+- [Empresas e funcionários](#empresas-e-funcionários)
 - [O que o chat pode ler](#o-que-o-chat-pode-ler)
 - [Modelos](#modelos)
 - [Limitações](#limitações)
@@ -57,9 +60,12 @@ npm run build
 ```
 
 1. Dê acesso a alguém de um destes jeitos:
-   - `usuarios.bat convite`: a pessoa clica em **Criar conta** na tela e escolhe e-mail e senha
-     (10 caracteres ou mais). Cada convite serve para uma pessoa e vale 7 dias.
-   - `usuarios.bat criar ana@empresa.com`: você cria; a senha aparece **uma vez**.
+   - `usuarios.bat convite "Nome da Empresa"`: a empresa clica em **Criar conta** na tela e escolhe
+     e-mail e senha (10 caracteres ou mais). Cada convite serve para uma conta e vale 7 dias.
+   - `usuarios.bat criar ana@empresa.com "Nome da Empresa"`: você cria; a senha aparece **uma vez**.
+
+   Essas contas são sempre **de uma empresa**. As dos funcionários, a própria empresa cria, dentro da
+   conta dela (veja [Empresas e funcionários](#empresas-e-funcionários)).
 
    O login é o **e-mail**. Cada um troca a própria senha em **Trocar senha**, no menu da conta (o nome de exibição, com
    `/usuario eu nome ...`). Esqueceu a senha? Rode
@@ -76,11 +82,15 @@ npm run build
 O servidor só atende o próprio PC: de fora, o caminho é o túnel. Cada usuário tem a própria
 memória. Uma pergunta é respondida por vez; as outras esperam na fila.
 
-> **Quem tiver usuário e senha vê todos os dados liberados do banco**, inclusive nomes,
-> e-mails, telefones e mensagens. Crie acesso só para quem pode ver tudo isso, use sempre o
+> **Quem tem "tudo da empresa" vê todos os dados liberados do banco**, inclusive nomes,
+> e-mails, telefones e mensagens. Para os outros, use os filtros. Use sempre o
 > endereço `https` do túnel e feche o `web.bat` quando não estiver usando.
 
 ## Pesquisar na internet
+
+A própria IA decide se consulta o banco, a internet, os dois ou nenhum. Funciona com qualquer
+modelo do Ollama; os que têm a marca *tools* usam o jeito nativo deles. Quanto melhor o modelo,
+melhor a decisão.
 
 Pergunte normalmente: quando o assunto é atual (notícias, preços, clima) ou você pede para
 pesquisar, o Oráculo busca sozinho, avisa o que buscou e mostra as páginas usadas. Para forçar
@@ -118,7 +128,7 @@ Versões e licenças: [FERRAMENTAS.md](FERRAMENTAS.md).
 
 | Comando (em `E:\llm`) | O que faz | Precisa de |
 |---|---|---|
-| `.venv\Scripts\python -m unittest` | testa o código e as travas do banco (cria e remove o banco `oraculo_teste`) | PostgreSQL, só para as travas |
+| `.venv\Scripts\python -m unittest` | testa o código, as travas do banco e tenta vazar dados entre empresas (cria e remove bancos `oraculo_teste...`) | PostgreSQL, só para as travas |
 | `npm test`, em `E:\Frontend Oraculo` | testa o texto formatado da tela | Node.js |
 | `.venv\Scripts\python -m testes.avaliar_modelo` | 14 perguntas sobre o banco `loja` | Ollama e PostgreSQL |
 | `.venv\Scripts\python -m testes.avaliar_modelo gemma4:12b` | o mesmo com outro modelo | idem |
@@ -128,7 +138,7 @@ Versões e licenças: [FERRAMENTAS.md](FERRAMENTAS.md).
 | Pasta | Conteúdo |
 |---|---|
 | `app/config.py` | as configurações |
-| `app/nucleo/` | o que o Oráculo sabe fazer, igual no terminal e na web: `chat.py` (fluxo), `modelo.py` (IA), `banco.py`, `internet.py`, `memoria.py`, contas e permissões |
+| `app/nucleo/` | o que o Oráculo sabe fazer, igual no terminal e na web: `chat.py` (fluxo), `modelo.py` (IA), `banco.py`, `internet.py`, `memoria.py`, contas e permissões, `empresas.py`, `validador.py`, `filtros.py` |
 | `app/terminal/` | o chat no terminal |
 | `app/api/` | o servidor web (FastAPI): `rotas/` (os endereços), `sessoes.py` (quem entrou), `esquemas.py` (o que cada pedido precisa ter), `transmissao.py` (a resposta chegando aos poucos), `protecao.py` |
 | `scripts/` | instalar e preparar os bancos (real, memória e exemplo) |
@@ -142,22 +152,23 @@ O que vale aqui é só para o banco do próprio Oráculo (contas, memória e per
 da empresa o Oráculo só lê: nunca altera.**
 
 **Regras**
-- **Apagar: só uma conta inteira, só o administrador e só pela tela de administração.** Não tem
-  volta. Tirar o acesso (`usuarios.bat remover`) só marca a conta como desativada, sem apagar nada.
+- **Apagar: só uma conta inteira e só pela tela.** O administrador apaga qualquer uma; a empresa, as
+  dos funcionários dela. Não tem volta. Tirar o acesso (`usuarios.bat remover`) só marca a conta como desativada, sem apagar nada.
 - Cada pessoa muda a **própria** conta: nome de exibição, e-mail e senha.
 - O **administrador** muda a conta de **qualquer** pessoa: nome, e-mail e senha (a senha nova é
   gerada e mostrada uma vez).
-- Quem é administrador só se define no seu PC (`usuarios.bat permitir`); nem o administrador
-  promove alguém pelo chat.
+- A conta **Empresa** cuida só dos funcionários dela (veja a seção seguinte).
+- O administrador é o **superusuário**. Só se cria um neste PC, pelo prompt, e com o código (abaixo).
+  Pela tela ou pelo chat ninguém vira superusuário.
 
 **Como mudar, no terminal e na web** (o comando não passa pelo modelo)
 
 ```
 /usuario eu nome Luiz H.                    seu nome de exibição
 /usuario eu email novo@exemplo.com          seu e-mail (a memória e as permissões vão junto)
-/usuario ana@exemplo.com nome Ana Souza     só administrador
+/usuario ana@exemplo.com nome Ana Souza     administrador, ou a empresa dela
 /usuario ana@exemplo.com email ana2@exemplo.com
-/usuario ana@exemplo.com senha              só administrador: gera uma senha nova e mostra uma vez
+/usuario ana@exemplo.com senha              gera uma senha nova e mostra uma vez
 ```
 
 A sua própria senha você troca no menu da conta, na tela web, que pede a senha atual. Depois de
@@ -166,16 +177,103 @@ mudar o e-mail, entre de novo com o novo.
 **Pelo PC** (`usuarios.bat`)
 
 ```
-usuarios.bat permitir administrador EMAIL
+usuarios.bat codigo                cria o código do superusuário, ou troca (pede o atual)
+usuarios.bat superusuario EMAIL    cria um superusuário, ou promove a conta (pede o código)
 usuarios.bat revogar administrador EMAIL
+usuarios.bat permitir empresa EMAIL    a conta passa a gerir a empresa em que está
+usuarios.bat liberar EMAIL     (a pessoa vê todos os dados da empresa dela)
 usuarios.bat vincular EMAIL    (o terminal deste PC passa a ser essa conta)
 usuarios.bat listar
 ```
+
+**O código do superusuário.** Rode `usuarios.bat codigo` uma vez e guarde o código fora deste PC: ele
+aparece só ali, e o banco guarda apenas o hash. Enquanto você digita o código, ele não aparece na tela.
+Trocar a senha, remover, unir, vincular ou tirar o papel de um superusuário pelo `usuarios.bat`
+também pede o código. Um superusuário novo entra na primeira empresa e vê os dados dela.
+
+> O código impede que alguém crie um superusuário **pelos comandos**. Quem tiver acesso aos arquivos
+> deste PC lê a senha do PostgreSQL no `.env` e consegue mexer direto no banco: proteja o PC também.
+> Se você perder o código, só dá para trocá-lo assim, direto no banco.
 
 A conta do terminal e a da web são a mesma (a do e-mail), então a memória e a permissão são as
 mesmas nos dois. A permissão fica no banco `oraculo`, vale com qualquer modelo e aparece em
 `/memoria`. O chat não consegue dar permissão a ninguém, só ler. Colunas de senha, token e chave
 da empresa continuam escondidas.
+
+## Empresas e funcionários
+
+Toda conta criada por convite ou pelo `usuarios.bat` é uma conta **Empresa**. É de dentro dela que
+se criam as contas dos funcionários.
+
+Cada empresa tem o próprio banco, as próprias contas e o próprio núcleo (alma e
+memória). Quem é de uma não vê nada da outra.
+
+| Quem | O que faz |
+|---|---|
+| **Administrador do Oráculo** (você) | cadastra empresas no PC e continua podendo tudo o que já podia; também cuida da empresa da própria conta |
+| **Empresa** | cria as contas dos funcionários, muda nome, e-mail e senha, desativa, reativa e **apaga** as subcontas, define o que cada uma vê, e pode dar o papel Empresa a outra pessoa dela |
+| **Funcionário** | pergunta e vê só o que a empresa liberou |
+
+As contas que já existiam entraram na primeira empresa ("Minha empresa") e veem o mesmo de antes.
+
+**Página Empresa** (ícone de pessoas na barra da esquerda, só para contas Empresa):
+- **Pessoas:** digite o e-mail do funcionário e clique em **Criar conta**: aparece uma senha que só serve
+  para o primeiro acesso, quando ele cria a dele. Ou use **Convidar por código**. Depois, clicando numa pessoa, escolher "todos os dados da empresa" ou "só a
+  parte que os filtros deixarem". Sem uma das duas, ela não vê dado nenhum.
+- **Filtros, por funcionário:** ficam na ficha de cada um e valem só para ele. Em **Novo filtro**, dê um
+  nome (`vendedor`), escolha a coluna que separa os dados (`vendedor_id`) e escreva o que ele pode ver
+  (`12`). Se a mesma informação tem outro nome em outra tabela, use **Outra tabela** (em `vendedores`,
+  a coluna é `id`). **Ver o alcance** mostra, antes de salvar, quais tabelas ficam em parte, inteiras
+  ou bloqueadas.
+
+**Como os dados ficam protegidos.** O SQL que a IA escreve passa por várias travas:
+1. o **validador** entende o SQL e só aceita uma leitura, em tabelas e com funções permitidas;
+2. o **programa**, e não a IA, troca cada tabela pelo pedaço que a pessoa pode ver;
+3. a sessão do banco é somente leitura;
+4. o usuário do banco não tem permissão de escrita.
+
+Um filtro só restringe. Com dois, valem os dois. Tabela que ele não sabe restringir fica
+bloqueada. Quem tem filtro recebe um aviso de que está vendo só uma parte.
+
+**Senha esquecida:** a empresa abre a ficha da pessoa e clica em **Gerar senha nova**. Essa senha só
+serve para entrar: a pessoa precisa criar a dela antes de usar o chat, e a tela diz quem gerou e
+quando.
+
+> Uma empresa mal-intencionada ainda poderia entrar com a senha gerada, criar outra e ler a memória
+> do funcionário. Isso não passa escondido: a senha antiga para de funcionar.
+
+**Apagar uma subconta** tira a conta e a memória dela para sempre; é preciso digitar o e-mail. Para só tirar o acesso, use **Desativar**. Quem
+também tem o papel Empresa precisa perdê-lo antes de ser apagado ou de ter a senha gerada.
+
+**A empresa não vê a memória de ninguém na tela**, e as perguntas de cada um não ficam registradas.
+
+**Cadastrar uma empresa** (só neste PC)
+
+```
+empresas.bat listar
+empresas.bat criar "Acme" 10.0.0.5 5432 vendas leitor PG_SENHA_ACME
+empresas.bat testar Acme
+empresas.bat renomear 1 "Nome da minha empresa"
+usuarios.bat convite Acme          (cria a conta Empresa da Acme)
+```
+
+Também dá para começar pela conta: `usuarios.bat convite Acme` com um nome novo cadastra a empresa
+sem banco. Ela já entra, conversa e cria funcionários, mas ninguém consulta dados até você rodar
+`empresas.bat conectar Acme 10.0.0.5 5432 vendas leitor PG_SENHA_ACME`.
+
+`PG_SENHA_ACME` é o **nome** de uma linha que você põe no `.env`, nunca a senha. O usuário do
+banco precisa ser só de leitura: um que consiga escrever é recusado. Duas empresas no mesmo banco
+precisam de um valor que as separe: acrescente-o no fim do `criar` e diga a coluna com
+`empresas.bat regra Acme "*.cliente_id"`.
+
+A alma, a memória e as dicas sobre o banco das outras empresas ficam em `oraculo/empresas/NÚMERO/`
+(`ALMA.md`, `MEMORIA.md` e `BANCO.md`).
+
+**O que ainda falta**
+- Só bancos PostgreSQL, e a conexão se cadastra por comando: ainda não há tela para isso.
+- Os nomes das tabelas não são segredo dentro da empresa: um funcionário com filtro pode
+  descobrir que uma tabela existe, mas não lê o que há nela.
+- Não há registro de quem perguntou o quê nem do que a empresa mudou (a auditoria foi retirada).
 
 ## O que o chat pode ler
 
@@ -188,8 +286,8 @@ RG e os campos JSON. Quem bloqueia é o PostgreSQL; o que ficou de fora aparece 
 `dados/acesso_do_chat.txt`.
 
 > **Atenção antes de abrir para outras pessoas:** nomes, e-mails, telefones e mensagens
-> continuam visíveis, e o chat **não separa os dados por cliente ou usuário**. Quem usar
-> o chat pode ver registros de todos.
+> continuam visíveis para quem tem acesso a tudo da empresa. Para separar por pessoa, use os
+> filtros da página [Empresa](#empresas-e-funcionários).
 
 ## Modelos
 
@@ -241,7 +339,8 @@ com opinião. Na primeira conversa ele se apresenta e pergunta seu nome. Diferen
 só lê o banco: não age em outros apps e não manda avisos.
 
 - `oraculo/ALMA.md`: quem o Oráculo é e como fala. Edite à vontade; vale na próxima pergunta.
-  Vale para todas as pessoas. O administrador também pode editá-la pela página **Alma** da
+  É a alma da primeira empresa; as outras começam com a de `oraculo/ALMA_PADRAO.md` até ganharem a
+  própria. O administrador também pode editá-la pela página **Alma** da
   tela (veja abaixo).
 - **Tela de administração (na web, só para o administrador):** o escudo na barra da esquerda
   (ou o endereço `/admin`) abre a lista de todas as contas, com busca e filtros. Clicando numa
@@ -254,10 +353,12 @@ só lê o banco: não age em outros apps e não manda avisos.
   e `/memoria` na caixa) abrem o painel **Núcleo** ao lado: a aba Alma mostra o `ALMA.md`
   dividido pelos títulos; a aba Memória, o que o Oráculo aprendeu e as anotações (`MEMORIA.md`).
   O administrador muda um item clicando nele e confirmando com o ✓ (ou Enter).
-  A alma e as anotações são as que já existem no projeto e valem para **todas** as pessoas. Qualquer pessoa vê, mas **só o
+  **Regra do sistema:** cada empresa tem o seu núcleo, e a conta Empresa e todos os funcionários dela veem a
+  mesma alma e a mesma memória da empresa (as anotações); nunca as de outra. Já o que ele aprende
+  conversando é de cada pessoa: nem os colegas nem a empresa veem. Todos veem o núcleo, mas **só o
   administrador altera**: salva a alma e as anotações, escolhe uma pessoa na lista e inclui,
   troca ou esquece os fatos e jeitos dela. Nada é apagado: ao salvar, a versão anterior fica em
-  `oraculo/versoes_antigas/`. Cuidado: as anotações aparecem para todos.
+  `oraculo/versoes_antigas/`. Cuidado: as anotações aparecem para toda a empresa.
 - **O que ele aprende** fica no banco `oraculo`, separado dos dados da empresa, com data e por
   conta (e-mail). Pode dizer "lembre que..." ou "esqueça...". Esquecer não apaga: o item
   vai para o histórico. Esse banco fica em `dados/`: faça backup da pasta para não perdê-lo.

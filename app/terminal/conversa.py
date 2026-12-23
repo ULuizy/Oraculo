@@ -3,7 +3,7 @@
 Para rodar:  iniciar.bat
 """
 
-from app.nucleo import banco, chat, contas, internet, memoria, modelo, permissoes, servicos
+from app.nucleo import atendimento, banco, chat, contas, internet, memoria, modelo, permissoes, servicos
 from app.terminal.janela import Janela
 from app.terminal.monitor import Monitor
 from app.terminal.tela import Tela, mostrar_abertura
@@ -14,7 +14,7 @@ SAUDACAO = (
 )
 # o que a pessoa digita para ver a alma e a memoria do Oraculo
 COMANDOS = {
-    "/alma": lambda: memoria.ler(memoria.ARQUIVO_ALMA),
+    "/alma": memoria.alma,
     "/memoria": memoria.relatorio,
 }
 
@@ -42,7 +42,7 @@ def atender(pergunta, historico):
         return
     try:
         chat.garantir_modelo(tela)  # ele sai da memoria depois de um tempo parado
-        resposta = chat.responder(pergunta, tela, tuple(historico))
+        resposta = atendimento.responder(pergunta, tela, tuple(historico))
         tela.encerrar()
     except (modelo.ErroModelo, banco.ErroBanco, internet.ErroInternet) as erro:
         resposta = str(erro)

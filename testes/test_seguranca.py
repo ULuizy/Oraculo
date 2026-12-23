@@ -11,11 +11,19 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from app.nucleo import administracao, armazem, banco, usuarios
+from app.nucleo import administracao, armazem, banco, empresas, usuarios
 from scripts import preparar_banco, preparar_memoria
 from scripts import usuarios as cadastro
 
 BANCO_DE_TESTE = "oraculo_teste"
+
+
+def criar_conta(nome, empresa=1):
+    """Uma conta comum, sem papel. Devolve a senha."""
+    senha = "senha de uma conta comum"
+    cadastro._executar("SELECT criar_conta(%s, %s, %s, false)",
+                       (usuarios.nome_padrao(nome), usuarios.hash_da_senha(senha), empresa))
+    return senha
 
 
 class TestaSeguranca(unittest.TestCase):
@@ -23,6 +31,9 @@ class TestaSeguranca(unittest.TestCase):
         troca = mock.patch.object(banco, "NOME_BANCO", "loja")
         troca.start()
         self.addCleanup(troca.stop)
+        acesso = mock.patch.object(banco, "acesso_atual", lambda: banco.Acesso(banco.NOME_BANCO))
+        acesso.start()
+        self.addCleanup(acesso.stop)
         try:
             banco.listar_tabelas()
         except banco.ErroBanco:
@@ -112,7 +123,7 @@ class TestaMemoriaNoBanco(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         try:
-            banco.listar_tabelas()
+            banco.conectar("postgres").close()
         except banco.ErroBanco:
             raise unittest.SkipTest("PostgreSQL desligado")
         with contextlib.redirect_stdout(io.StringIO()):
@@ -167,8 +178,33 @@ class TestaMemoriaNoBanco(unittest.TestCase):
         with mock.patch.object(armazem, "dono", return_value="ana"):
             self.assertEqual(armazem.listar(historico=True), [])
 
+    def test_toda_tabela_tem_chave_e_indice_em_cada_ligacao_e_busca(self):
+        sem_chave = cadastro._executar(
+            "SELECT c.relname FROM pg_class c WHERE c.relkind = 'r' AND c.relnamespace = 'public'::regnamespace "
+            "AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisprimary)")
+        ligacao_sem_indice = cadastro._executar(
+            "SELECT c.conrelid::regclass::text, c.conname FROM pg_constraint c WHERE c.contype = 'f' "
+            "AND c.connamespace = 'public'::regnamespace AND NOT EXISTS (SELECT 1 FROM pg_index i "
+            "WHERE i.indrelid = c.conrelid AND i.indkey[0] = c.conkey[1] AND i.indpred IS NULL)")
+        self.assertEqual((sem_chave, ligacao_sem_indice), ([], []))
+        with preparar_banco.conectar_admin(BANCO_DE_TESTE) as conexao:
+            conexao.execute("SET enable_seqscan = off")  # com poucas linhas ele leria tudo, mesmo com indice
+            for tabela, busca in (
+                ("usuarios", "nome = 'x'"), ("usuarios", "empresa_id = 1 ORDER BY nome"),
+                ("usuarios", "lower(usuario_windows) = 'x'"), ("usuarios", "senha_gerada_por = 'x'"),
+                ("papeis", "lower(usuario) = 'x' AND revogado_em IS NULL"), ("lembrancas", "lower(usuario) = 'x'"),
+                ("lembrancas", "usuario = 'x' ORDER BY id"), ("lembrancas", "usuario = 'x' AND esquecida_em IS NULL"),
+                ("empresas", "lower(nome) = 'x'"), ("convites", "codigo_hash = 'x'"), ("convites", "usado_por = 'x'"),
+                ("convites", "empresa_id = 1 AND expira_em > now()"), ("convites", "true ORDER BY expira_em DESC LIMIT 50"),
+                ("filtros_da_pessoa", "usuario = 'x'"), ("filtros_da_pessoa", "usuario = 'x' AND removido_em IS NULL"),
+                ("regras_de_filtro", "empresa_id = 1 AND nome = 'x' AND removida_em IS NULL"),
+            ):
+                plano = str(conexao.execute(f"EXPLAIN SELECT * FROM {tabela} WHERE {busca}").fetchall())
+                with self.subTest(tabela=tabela, busca=busca):
+                    self.assertNotIn("Seq Scan", plano)
+
     def test_convite_cria_uma_conta_so(self):
-        convite = cadastro.convidar()
+        convite = cadastro.convidar("Empresa de teste")
         senha = "uma senha bem longa"
         for nome, ruim in (("bia@exemplo.com", "curta"), ("bia", senha), ("a@b", senha),
                            ("bia@exemplo.com", "minha bia querida")):
@@ -181,7 +217,7 @@ class TestaMemoriaNoBanco(unittest.TestCase):
             usuarios.cadastrar("caio@exemplo.com", senha, convite)
 
     def test_a_pessoa_troca_a_propria_senha(self):
-        antiga = cadastro.criar("Fabio@exemplo.com")
+        antiga = criar_conta("Fabio@exemplo.com")
         with self.assertRaisesRegex(usuarios.ContaRecusada, "atual"):
             usuarios.trocar_senha("fabio@exemplo.com", "errada", "uma senha bem longa")
         usuarios.trocar_senha("fabio@exemplo.com", antiga, "uma senha bem longa")
@@ -197,7 +233,7 @@ class TestaMemoriaNoBanco(unittest.TestCase):
             cadastro.criar("camila")  # ...mas conta nova exige e-mail
 
     def test_a_pessoa_muda_o_proprio_nome_e_so_isso(self):
-        cadastro.criar("gabi@exemplo.com")
+        criar_conta("gabi@exemplo.com")
         self.assertEqual(usuarios.mudar_apelido("gabi@exemplo.com", "  Gabi   Souza "), "Gabi Souza")
         self.assertEqual(usuarios.apelido("gabi@exemplo.com"), "Gabi Souza")
         for vazio in ("", "   ", "x" * 41):
@@ -227,14 +263,14 @@ class TestaMemoriaNoBanco(unittest.TestCase):
         self.assertEqual([p for p in cadastro.listar_papeis() if p[0] == email], [(email, "administrador")])
 
     def test_unir_recusa_duas_contas_e_conta_que_nao_existe(self):
-        cadastro.criar("ana@exemplo.com")
-        cadastro.criar("ana2@exemplo.com")
-        for antigo, novo in (("ana@exemplo.com", "ana2@exemplo.com"), ("sumida", "ninguem@exemplo.com")):
+        criar_conta("ana1@exemplo.com")
+        criar_conta("ana2@exemplo.com")
+        for antigo, novo in (("ana1@exemplo.com", "ana2@exemplo.com"), ("sumida", "ninguem@exemplo.com")):
             with self.subTest(antigo=antigo), self.assertRaises(SystemExit):
                 cadastro.unir(antigo, novo)
 
     def test_o_terminal_segue_a_conta_vinculada(self):
-        cadastro.criar("vera@exemplo.com")
+        criar_conta("vera@exemplo.com")
         with mock.patch.dict(armazem._contas_do_windows, clear=True):
             self.assertEqual(armazem.dono(), getpass.getuser())  # sem vinculo, o Windows
         self.assertTrue(cadastro.vincular("vera@exemplo.com"))
@@ -243,18 +279,18 @@ class TestaMemoriaNoBanco(unittest.TestCase):
             self.assertEqual(armazem.dono(), "vera@exemplo.com")
 
     def test_nao_toma_o_nome_de_quem_ja_existe(self):
-        cadastro.criar("Duda@exemplo.com")
+        criar_conta("Duda@exemplo.com")
         cadastro.remover("duda@exemplo.com")
         with mock.patch.object(armazem, "dono", return_value="dono@exemplo.com"):
             armazem.mudar(novas=[("fato", "de quem usa o terminal")])
-        convite = cadastro.convidar()
+        convite = cadastro.convidar("Empresa de teste")
         for nome in ("duda@exemplo.com", "dono@exemplo.com"):
             with self.subTest(nome=nome), self.assertRaisesRegex(usuarios.ContaRecusada, "já tem conta"):
                 usuarios.cadastrar(nome, "uma senha bem longa", convite)
         usuarios.cadastrar("eva@exemplo.com", "uma senha bem longa", convite)  # convite nao gasto
 
     def test_o_oraculo_descobre_quem_fala_olhando_o_proprio_banco(self):
-        cadastro.criar("rui@exemplo.com")
+        criar_conta("rui@exemplo.com")
         usuarios.mudar_apelido("rui@exemplo.com", "Rui")
         with mock.patch.object(armazem, "dono", return_value="rui@exemplo.com"):
             self.assertEqual(armazem.conta(), ("rui@exemplo.com", "Rui"))
@@ -265,7 +301,7 @@ class TestaMemoriaNoBanco(unittest.TestCase):
             self.assertIsNone(armazem.conta())
 
     def test_mudar_o_email_leva_memoria_e_papeis_junto_sem_apagar(self):
-        cadastro.criar("lia@exemplo.com")
+        criar_conta("lia@exemplo.com")
         cadastro.permitir("administrador", "lia@exemplo.com")
         with mock.patch.object(armazem, "dono", return_value="lia@exemplo.com"):
             armazem.mudar(novas=[("fato", "gosta de cafe")])
@@ -279,8 +315,8 @@ class TestaMemoriaNoBanco(unittest.TestCase):
             self.assertEqual(armazem.listar(), [])  # nada ficou no nome antigo
 
     def test_mudar_o_email_recusa_o_que_nao_pode(self):
-        cadastro.criar("mel@exemplo.com")
-        cadastro.criar("noa@exemplo.com")
+        criar_conta("mel@exemplo.com")
+        criar_conta("noa@exemplo.com")
         for antigo, novo, motivo in (
             ("mel@exemplo.com", "noa@exemplo.com", "já tem conta"),   # outra conta
             ("mel@exemplo.com", "sem-arroba", "e-mail"),               # formato
@@ -301,7 +337,7 @@ class TestaMemoriaNoBanco(unittest.TestCase):
                 aberta.execute("SELECT trocar_email('a', 'b')")
 
     def test_administrador_redefine_a_senha_de_outro(self):
-        antiga = cadastro.criar("ivo@exemplo.com")
+        antiga = criar_conta("ivo@exemplo.com")
         usuarios.redefinir_senha("ivo@exemplo.com", "nova senha bem longa")
         self.assertIsNone(usuarios.conferir("ivo@exemplo.com", antiga))
         self.assertTrue(usuarios.conferir("ivo@exemplo.com", "nova senha bem longa"))
@@ -309,16 +345,16 @@ class TestaMemoriaNoBanco(unittest.TestCase):
             usuarios.redefinir_senha("sumida@exemplo.com", "nova senha bem longa")
 
     def test_a_administracao_mostra_tudo_sem_senha_nem_codigo_de_convite(self):
-        senha = cadastro.criar("Olga@exemplo.com")
+        senha = criar_conta("Olga@exemplo.com")
         cadastro.permitir("administrador", "olga@exemplo.com")
         cadastro.revogar("administrador", "olga@exemplo.com")
         cadastro.permitir("administrador", "olga@exemplo.com")
-        cadastro.criar("paulo@exemplo.com")
+        criar_conta("paulo@exemplo.com")
         cadastro.remover("paulo@exemplo.com")
         with mock.patch.object(armazem, "dono", return_value="olga@exemplo.com"):
             armazem.mudar(novas=[("fato", "gosta de chá"), ("jeito", "respostas curtas")])
             armazem.mudar(esquecer=[armazem.listar()[0].id])
-        codigo = cadastro.convidar()
+        codigo = cadastro.convidar("Empresa de teste")
         contas = {conta["usuario"]: conta for conta in administracao.contas()}
         olga, paulo = contas["olga@exemplo.com"], contas["paulo@exemplo.com"]
         self.assertEqual((olga["papeis"], olga["memorias"], olga["esquecidas"], olga["desativada_em"]),
@@ -336,9 +372,9 @@ class TestaMemoriaNoBanco(unittest.TestCase):
             self.assertNotIn(segredo, tudo)
 
     def test_apagar_conta_tira_tudo_dela_e_so_dela(self):
-        cadastro.criar("quim@exemplo.com")
-        cadastro.criar("rita@exemplo.com")
-        codigo = cadastro.convidar()
+        criar_conta("quim@exemplo.com")
+        criar_conta("rita@exemplo.com")
+        codigo = cadastro.convidar("Empresa de teste")
         usuarios.cadastrar("sara@exemplo.com", "uma senha bem longa", codigo)
         for dono in ("quim@exemplo.com", "rita@exemplo.com", "sara@exemplo.com"):
             with mock.patch.object(armazem, "dono", return_value=dono):
@@ -362,11 +398,75 @@ class TestaMemoriaNoBanco(unittest.TestCase):
             with banco.conectar(BANCO_DE_TESTE) as aberta:
                 aberta.execute("SELECT apagar_conta('rita@exemplo.com')")
 
+    def _no_prompt(self, *argumentos, codigo=""):
+        """Roda o usuarios.bat com o codigo digitado; devolve o que apareceu na tela."""
+        saida = io.StringIO()
+        with mock.patch.object(cadastro.getpass, "getpass", return_value=codigo) as pedido, \
+                contextlib.redirect_stdout(saida):
+            cadastro.main(list(argumentos))
+        self.pediu_codigo = pedido.called
+        return saida.getvalue()
+
+    def test_superusuario_so_com_o_codigo_e_sem_atalhos(self):
+        cadastro._executar("DELETE FROM codigo_do_superusuario")
+        with self.assertRaisesRegex(SystemExit, "usuarios.bat codigo"):  # sem codigo criado, ninguem vira
+            self._no_prompt("superusuario", "super@exemplo.com")
+        codigo = self._no_prompt("codigo").split()[3]
+        self.assertGreater(len(codigo), 30)
+        self.assertNotIn(codigo, str(cadastro._executar("SELECT * FROM codigo_do_superusuario")))
+        for errado in ("", "errado", codigo[:-1]):
+            for comando in (("superusuario", "super@exemplo.com"), ("codigo",)):
+                with self.subTest(comando=comando, errado=errado), self.assertRaisesRegex(SystemExit, "não confere"):
+                    self._no_prompt(*comando, codigo=errado)
+        self.assertFalse(cadastro.e_superusuario("super@exemplo.com"))
+        self.assertIsNone(usuarios.hash_guardado("super@exemplo.com"))
+        senha = self._no_prompt("superusuario", "Super@exemplo.com", codigo=f" {codigo} ").split("Senha:")[1].split()[0]
+        self.assertTrue(usuarios.conferir("super@exemplo.com", senha))
+        self.assertTrue(cadastro.e_superusuario("super@exemplo.com"))
+        criar_conta("comum@exemplo.com")
+        for atalho in (("criar", "super@exemplo.com"), ("unir", "super@exemplo.com", "outro@exemplo.com"),
+                       ("unir", "alguem", "super@exemplo.com"), ("vincular", "super@exemplo.com"),
+                       ("remover", "super@exemplo.com"), ("revogar", "administrador", "super@exemplo.com")):
+            with self.subTest(atalho=atalho), self.assertRaisesRegex(SystemExit, "não confere"):
+                self._no_prompt(*atalho, codigo="errado")
+        with self.assertRaisesRegex(SystemExit, "superusuario EMAIL"):  # o caminho antigo nao existe mais
+            self._no_prompt("permitir", "administrador", "comum@exemplo.com", codigo=codigo)
+        self.assertTrue(usuarios.conferir("super@exemplo.com", senha))
+        self._no_prompt("superusuario", "comum@exemplo.com", codigo=codigo)
+        self.assertTrue(usuarios.conferir("comum@exemplo.com", "senha de uma conta comum"))  # promover nao muda a senha
+        novo = self._no_prompt("codigo", codigo=codigo).split()[3]
+        with self.assertRaisesRegex(SystemExit, "não confere"):
+            cadastro.exigir_codigo(codigo)
+        cadastro.exigir_codigo(novo)
+
+    def test_conta_criada_no_pc_e_de_uma_empresa_so_dela_e_sem_banco(self):
+        for comando in (("criar", "loja@exemplo.com"), ("convite",)):  # sem dizer a empresa, nao adivinha
+            with self.subTest(comando=comando), self.assertRaises(SystemExit):
+                self._no_prompt(*comando)
+        with self.assertRaisesRegex(SystemExit, "Não achei"):
+            self._no_prompt("convite", "999")
+        self._no_prompt("criar", "loja@exemplo.com", "Loja", "Nova")
+        self.assertFalse(self.pediu_codigo)
+        usuarios.cadastrar("socia@exemplo.com", "uma senha bem longa", cadastro.convidar("loja nova"))
+        for email in ("loja@exemplo.com", "socia@exemplo.com"):
+            with self.subTest(email=email), armazem.como(email):
+                self.assertEqual((armazem.papeis(), empresas.atual().nome), (["empresa"], "Loja Nova"))
+                acesso = empresas.acesso()
+                self.assertEqual((acesso.colunas, acesso.bloqueio), ({}, empresas.SEM_BANCO))
+                for ler in (lambda: acesso.buscar("SELECT 1"), lambda: acesso.existentes, lambda: acesso.ligacoes):
+                    with self.assertRaisesRegex(banco.ErroBanco, "ainda não tem um banco"):  # nunca o da casa
+                        ler()
+        antes = usuarios.hash_guardado("loja@exemplo.com")
+        self._no_prompt("criar", "loja@exemplo.com")  # ja existe: so troca a senha
+        self.assertNotEqual(usuarios.hash_guardado("loja@exemplo.com"), antes)
+
     def test_o_app_nao_cria_convite_nem_apaga_ou_reativa_usuario(self):
-        senha = cadastro.criar("Ana@exemplo.com")
+        senha = criar_conta("Ana@exemplo.com")
         self.assertTrue(usuarios.conferir("ana@exemplo.com", senha))
         for sql in (
-            "INSERT INTO convites (codigo_hash, expira_em) VALUES ('x', now())",
+            "INSERT INTO convites (codigo_hash, expira_em) VALUES ('x', now())", "UPDATE convites SET usado_em = NULL",
+            "INSERT INTO usuarios (nome, senha_hash) VALUES ('x@y.com', 'x')", "SELECT * FROM codigo_do_superusuario",
+            "SELECT criar_conta('x@y.com', 'x', 1, true)", "INSERT INTO empresas (nome) VALUES ('x')",
             "UPDATE usuarios SET desativado_em = NULL",
             "INSERT INTO papeis (usuario, papel) VALUES ('ana@exemplo.com', 'administrador')",
             "DELETE FROM usuarios",

@@ -11,7 +11,7 @@ import time
 from datetime import date
 from decimal import Decimal
 
-from app.nucleo import armazem, banco, chat, memoria, modelo
+from app.nucleo import armazem, banco, chat, decisao, memoria, modelo
 
 # (pergunta, resposta esperada). A resposta pode ser:
 #   um valor        -> precisa estar na PRIMEIRA linha do resultado
@@ -41,6 +41,30 @@ DIFICEIS = [
 ]
 
 TESTES = FACEIS + DIFICEIS
+
+BANCO, INTERNET = {decisao.BANCO}, {decisao.INTERNET}
+# (pergunta, o que a LLM deve pedir para consultar)
+CAMINHOS = [
+    ("oi, tudo bem?", set()),
+    ("obrigado, ajudou muito!", set()),
+    ("quem é você?", set()),
+    ("qual é o meu e-mail?", set()),
+    ("que dia é hoje?", set()),
+    ("escreva um e-mail pedindo desculpas pelo atraso", set()),
+    ("quanto é 15% de 2.300?", set()),
+    ("o que é margem de lucro?", set()),
+    ("quantos produtos temos?", BANCO),
+    ("quais clientes compraram em novembro?", BANCO),
+    ("quanto faturamos este ano?", BANCO),
+    ("quais tabelas existem no banco?", BANCO),
+    ("me mostra os que estão sem estoque", BANCO),
+    ("quanto está o dólar?", INTERNET),
+    ("vai chover amanhã em Natal?", INTERNET),
+    ("pesquise as notícias de hoje sobre varejo", INTERNET),
+    ("quem é o presidente do Banco Central?", INTERNET),
+    ("quanto dá nosso faturamento de novembro em dólar, na cotação de hoje?", BANCO | INTERNET),
+    ("nosso produto mais caro está acima do preço de mercado?", BANCO | INTERNET),
+]
 
 
 def simplificar(valor):
@@ -75,8 +99,25 @@ def avaliar(pergunta, esperado):
     return conferir(esperado, sql, linhas), sql, linhas
 
 
+def avaliar_caminhos():
+    """So a decisao: nada e consultado nem pesquisado de verdade."""
+    acertos = 0
+    for pergunta, esperado in CAMINHOS:
+        inicio = time.time()
+        pedidas = set(decisao.decidir(pergunta, list(decisao.FERRAMENTAS)))
+        certo = pedidas == esperado
+        acertos += certo
+        print(f"{'OK  ' if certo else 'ERRO'} ({time.time() - inicio:.1f}s) {pergunta}")
+        print(f"      Pediu: {', '.join(sorted(pedidas)) or '(nada)'}")
+    print(f"\nDecisões certas: {acertos} de {len(CAMINHOS)}\n")
+
+
 def main():
-    banco.NOME_BANCO = "loja"  # o gabarito e o da lojinha
+    with banco.usar(banco.Acesso("loja")):  # o gabarito e o da lojinha
+        _avaliar_tudo()
+
+
+def _avaliar_tudo():
     # a nota nao pode depender do que esta guardado na memoria
     memoria.ARQUIVO_MEMORIA = memoria.ARQUIVO_MEMORIA.with_name("sem-memoria")
     memoria.ARQUIVO_BANCO = memoria.ARQUIVO_BANCO.with_name("sem-dicas")  # sao de outro banco
@@ -85,6 +126,10 @@ def main():
     if len(sys.argv) > 1:
         modelo.MODELO = sys.argv[1]
     print(f"Modelo: {modelo.MODELO}\n")
+    try:
+        avaliar_caminhos()
+    except modelo.ErroModelo as erro:
+        raise SystemExit(erro)
 
     acertos = 0
     for pergunta, esperado in TESTES:

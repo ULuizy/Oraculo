@@ -156,15 +156,25 @@ def apagar_conta(nome):
             raise ContaRecusada("Não existe conta com esse e-mail.") from None
 
 
+def senha_provisoria(nome):
+    """Se a senha foi gerada pela empresa e ainda nao trocada: {"por", "quando"}. Senao, None."""
+    with armazem.conexao() as conexao:
+        linha = conexao.execute("SELECT senha_gerada_por, senha_gerada_em FROM usuarios "
+                                "WHERE nome = %s AND senha_provisoria", (nome,)).fetchone()
+    return linha and {"por": linha[0], "quando": linha[1].isoformat() if linha[1] else None}
+
+
 def trocar_senha(nome, atual, nova):
     """A propria pessoa troca a senha. Devolve o hash novo."""
     if not conferir(nome, atual):
         raise SenhaAtualErrada("A senha atual não confere.")
     _validar_senha(nome, nova)
+    if nova == atual:
+        raise ContaRecusada("A senha nova precisa ser diferente da atual.")
     senha_hash = hash_da_senha(nova)
     with armazem.conexao() as conexao:
         conexao.execute(
-            "UPDATE usuarios SET senha_hash = %s WHERE nome = %s AND desativado_em IS NULL",
+            "UPDATE usuarios SET senha_hash = %s, senha_provisoria = false WHERE nome = %s AND desativado_em IS NULL",
             (senha_hash, nome),
         )
     return senha_hash
@@ -179,22 +189,16 @@ def _nome_tem_dono(conexao, nome):
 
 
 def cadastrar(nome, senha, convite):
-    """Cria a conta e gasta o convite, tudo ou nada. Devolve o hash da senha."""
+    """Cria a conta que o convite permite e gasta o convite, tudo ou nada. Devolve o hash da senha."""
     nome = nome_padrao(nome)
     validar_email(nome)
     _validar_senha(nome, senha)
     senha_hash = hash_da_senha(senha)
     with armazem.conexao() as conexao:  # um erro aqui dentro desfaz o gasto do convite
-        gasto = conexao.execute(
-            "UPDATE convites SET usado_por = %s, usado_em = now() "
-            "WHERE codigo_hash = %s AND usado_em IS NULL AND expira_em > now()",
-            (nome, hash_do_convite(convite)),
-        )
-        if not gasto.rowcount:
-            raise ContaRecusada("Convite inválido, já usado ou vencido. Peça outro.")
-        if _nome_tem_dono(conexao, nome) or not conexao.execute(
-            "INSERT INTO usuarios (nome, senha_hash) VALUES (%s, %s) ON CONFLICT DO NOTHING",
-            (nome, senha_hash),
-        ).rowcount:
-            raise ContaRecusada(EMAIL_EM_USO)
+        try:
+            conexao.execute("SELECT cadastrar_com_convite(%s, %s, %s)", (hash_do_convite(convite), nome, senha_hash))
+        except psycopg.errors.UniqueViolation:
+            raise ContaRecusada(EMAIL_EM_USO) from None
+        except psycopg.errors.RaiseException as recusa:
+            raise ContaRecusada(recusa.diag.message_primary) from None
     return senha_hash

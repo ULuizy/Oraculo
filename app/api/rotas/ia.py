@@ -1,6 +1,7 @@
-"""O painel Nucleo: a alma, as anotacoes e a memoria.
+"""O painel Nucleo: a alma e a memoria da empresa de quem entrou, e o que o Oraculo aprendeu com a pessoa.
 
-Qualquer pessoa ve a propria memoria; so o administrador ve a de outros e muda tudo.
+Todos da empresa (a dona e os funcionarios) veem o nucleo dela, e o de nenhuma outra. O aprendido e so
+da propria pessoa; so o administrador ve a de outros e muda tudo.
 """
 
 from http import HTTPStatus
@@ -40,10 +41,11 @@ def ver(corpo: Conta, sessao: SessaoAtual):
 
 @rotas.post("/texto")
 def mudar_texto(corpo: MudancaDeTexto, sessao: SessaoAtual):
-    """Troca a alma ou as anotacoes, que valem para todas as pessoas."""
+    """Troca a alma ou as anotacoes da empresa da conta escolhida."""
     conta = _conferir(sessao, corpo.usuario, alterar=True)
     try:
-        memoria.mudar_texto(corpo.nome, corpo.texto)
+        with armazem.como(conta[0]):
+            memoria.mudar_texto(corpo.nome, corpo.texto)
     except ValueError as motivo:
         raise HTTPException(HTTPStatus.BAD_REQUEST, str(motivo)) from motivo
     return _retrato(*conta)

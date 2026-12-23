@@ -8,9 +8,11 @@ Desativar conta, criar convite e dar papel continuam so no PC (usuarios.bat).
 from app.nucleo import armazem
 
 SO_NO_PC = (
-    ("Criar um convite", "usuarios.bat convite"),
+    ("Convidar uma empresa (cria a conta Empresa)", "usuarios.bat convite NOME_DA_EMPRESA"),
+    ("Conectar o banco de uma empresa", "empresas.bat conectar"),
+    ("Dar o papel Empresa a uma conta", "usuarios.bat permitir empresa EMAIL"),
     ("Desativar uma conta (nada é apagado)", "usuarios.bat remover EMAIL"),
-    ("Tornar administrador", "usuarios.bat permitir administrador EMAIL"),
+    ("Criar um superusuário (pede o código)", "usuarios.bat superusuario EMAIL"),
     ("Tirar de administrador", "usuarios.bat revogar administrador EMAIL"),
 )
 MAXIMO_DE_CONVITES = 50  # os mais recentes
@@ -28,13 +30,15 @@ def contas():
             "  ARRAY(SELECT p.papel FROM papeis p WHERE lower(p.usuario) = u.nome "
             "        AND p.revogado_em IS NULL ORDER BY p.papel), "
             "  (SELECT count(*) FROM lembrancas l WHERE l.usuario = u.nome AND l.esquecida_em IS NULL), "
-            "  (SELECT count(*) FROM lembrancas l WHERE l.usuario = u.nome AND l.esquecida_em IS NOT NULL) "
-            "FROM usuarios u ORDER BY u.desativado_em IS NOT NULL, u.nome"
+            "  (SELECT count(*) FROM lembrancas l WHERE l.usuario = u.nome AND l.esquecida_em IS NOT NULL), "
+            "  e.nome "
+            "FROM usuarios u LEFT JOIN empresas e ON e.id = u.empresa_id ORDER BY u.desativado_em IS NOT NULL, u.nome"
         ).fetchall()
     return [
         {"usuario": nome, "nome": apelido, "criada_em": _data(criada), "desativada_em": _data(desativada),
-         "windows": windows, "papeis": papeis, "memorias": ativas, "esquecidas": esquecidas}
-        for nome, apelido, criada, desativada, windows, papeis, ativas, esquecidas in linhas
+         "windows": windows, "papeis": papeis, "memorias": ativas, "esquecidas": esquecidas,
+         "empresa": empresa}
+        for nome, apelido, criada, desativada, windows, papeis, ativas, esquecidas, empresa in linhas
     ]
 
 

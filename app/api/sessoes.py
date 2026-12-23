@@ -31,9 +31,18 @@ class Sessao:
         self.senha_hash = senha_hash  # se a senha mudar, a sessao deixa de valer
         self.expira = time.time() + VALIDADE_DA_SESSAO
         self.apelido = apelido
+        self.senha_provisoria = None  # {"por", "quando"}: gerada pelo gestor, falta a pessoa criar a dela
         self.saudacao = SAUDACAO.format(f", {apelido}" if apelido else "")
+        self.recomecar()
+
+    def recomecar(self):
         # a saudacao no historico faz o modelo saber com quem fala
         self.historico = [{"role": "assistant", "content": self.saudacao}]
+
+    def acompanhar(self, campo, mudanca):
+        """A pessoa mudou a propria conta: esta sessao continua valendo."""
+        self.usuario = mudanca.conta
+        self.apelido = mudanca.valor if campo == "nome" else self.apelido
 
     def pode(self, ferramenta):
         with armazem.como(self.usuario):
@@ -42,7 +51,9 @@ class Sessao:
     def para_a_tela(self):
         return {"usuario": self.usuario, "nome": self.apelido or self.usuario,
                 "saudacao": self.saudacao,
-                "administrador": self.pode(permissoes.MUDAR_USUARIOS)}
+                "administrador": self.pode(permissoes.MUDAR_USUARIOS),
+                "gestor": self.pode(permissoes.GERIR_EMPRESA),
+                "senha_provisoria": self.senha_provisoria}
 
 
 def _gravar_cookie(pedido, resposta, valor, validade):
@@ -54,7 +65,9 @@ def _gravar_cookie(pedido, resposta, valor, validade):
 
 def abrir(pedido: Request, resposta: Response, nome, senha_hash):
     token = secrets.token_urlsafe(32)
-    sessao = SESSOES[token] = Sessao(nome, senha_hash, usuarios.apelido(nome))
+    sessao = Sessao(nome, senha_hash, usuarios.apelido(nome))
+    sessao.senha_provisoria = usuarios.senha_provisoria(nome)
+    SESSOES[token] = sessao
     _gravar_cookie(pedido, resposta, token, VALIDADE_DA_SESSAO)
     return sessao
 
@@ -68,6 +81,13 @@ def encerrar_todas_de(usuario):
     for token, sessao in list(SESSOES.items()):
         if sessao.usuario == usuario:
             SESSOES.pop(token, None)
+
+
+def recomecar_conversas_de(usuarios_):
+    """O que a pessoa ve mudou: o que foi lido antes nao pode continuar na conversa."""
+    for sessao in list(SESSOES.values()):
+        if sessao.usuario in usuarios_:
+            sessao.recomecar()
 
 
 def usuarios_com_sessao():
@@ -92,7 +112,17 @@ def exigir_sessao(sessao: Annotated[Sessao | None, Depends(sessao_aberta)]):
     return sessao
 
 
-SessaoAtual = Annotated[Sessao, Depends(exigir_sessao)]
+# so para trocar a senha: aceita quem ainda esta com a senha provisoria
+SessaoDeQuemEntrou = Annotated[Sessao, Depends(exigir_sessao)]
+
+
+def exigir_senha_propria(sessao: SessaoDeQuemEntrou):
+    if sessao.senha_provisoria:
+        raise HTTPException(HTTPStatus.FORBIDDEN, "Crie a sua própria senha antes de continuar.")
+    return sessao
+
+
+SessaoAtual = Annotated[Sessao, Depends(exigir_senha_propria)]
 
 
 def exigir_administrador(sessao: SessaoAtual):
@@ -102,6 +132,15 @@ def exigir_administrador(sessao: SessaoAtual):
 
 
 SessaoDoAdministrador = Annotated[Sessao, Depends(exigir_administrador)]
+
+
+def exigir_gestor(sessao: SessaoAtual):
+    if not sessao.pode(permissoes.GERIR_EMPRESA):
+        raise HTTPException(HTTPStatus.FORBIDDEN, "Só a conta Empresa entra aqui.")
+    return sessao
+
+
+SessaoDoGestor = Annotated[Sessao, Depends(exigir_gestor)]
 
 
 def _erros_recentes(nome):

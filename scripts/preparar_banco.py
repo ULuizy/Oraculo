@@ -9,7 +9,6 @@ Para rodar:  .venv\\Scripts\\python -m scripts.preparar_banco
 
 import gzip
 import os
-import re
 import secrets
 import shutil
 import subprocess
@@ -25,16 +24,6 @@ RELATORIO = config.RAIZ / "dados" / "acesso_do_chat.txt"
 LOG_RESTAURACAO = config.RAIZ / "dados" / "restauracao.log"
 ADMIN = "postgres"
 SENHAS = ("PG_SENHA_ADMIN", "PG_SENHA_LEITURA", "PG_SENHA_APP")
-
-# Colunas que o chat NUNCA le, em qualquer tabela. Na duvida, bloqueamos.
-COLUNAS_BLOQUEADAS = re.compile(
-    r"passw|senha|token|secret|segredo|api_?key|(^|_)key(_|$)"
-    r"|chave_(api|secreta|privada|acesso|pix)|credential|credencia|private|privad"
-    r"|refresh|webhook|(^|_)hash|pwd|cookie|(^|_)otp|authorization|certificad"
-    r"|json|invoice_url|^cpf$|^rg$",
-    re.IGNORECASE,
-)
-TIPOS_BLOQUEADOS = {"json", "jsonb"}  # campo livre: pode guardar qualquer coisa
 
 
 def criar_senhas():
@@ -102,6 +91,7 @@ def restaurar(nome):
 def criar_usuario(nome, variavel_da_senha):
     """Cria o usuario no PostgreSQL, ou atualiza a senha se ele ja existe."""
     with conectar_admin("postgres") as conexao:
+        conexao.execute("SELECT pg_advisory_lock(1)")  # dois preparos ao mesmo tempo se atrapalham
         existe = conexao.execute(
             "SELECT 1 FROM pg_roles WHERE rolname = %s", (nome,)
         ).fetchone()
@@ -149,7 +139,7 @@ def liberar_leitura(nome_banco):
         for tabela, colunas in tabelas.items():
             permitidas = [
                 coluna for coluna, tipo in colunas
-                if tipo not in TIPOS_BLOQUEADOS and not COLUNAS_BLOQUEADAS.search(coluna)
+                if not banco.coluna_bloqueada(coluna, tipo)
             ]
             if tabela in bloqueadas or not permitidas:
                 tabelas_fora.append(tabela)

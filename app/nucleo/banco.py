@@ -1,15 +1,22 @@
 """Tudo o que fala com o BANCO DE DADOS (PostgreSQL) fica aqui.
 
-O chat entra com um usuario que so le, e que nao enxerga senhas nem tokens.
-Quem garante isso e o proprio PostgreSQL (veja scripts/preparar_banco.py).
+Cada pessoa le pelo seu Acesso: o banco da empresa dela e os filtros que valem para ela. Uma
+consulta passa por tres travas: o validador (so SELECT), a sessao somente leitura e o usuario do
+banco, que nao tem permissao de escrever (veja scripts/preparar_banco.py).
 """
 
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from functools import cached_property
 
 import psycopg
 from psycopg import sql as montar
 
 from app import config
+from app.nucleo import filtros as regras
+from app.nucleo import validador
 
 NOME_BANCO = "homologacao"
 MAXIMO_DE_LINHAS = 50
@@ -29,6 +36,19 @@ DESCRICAO_DO_CATALOGO = """information_schema.tables(table_schema varchar, table
 information_schema.columns(table_schema varchar, table_name varchar, column_name varchar, data_type varchar)
 Nas duas, filtre sempre table_schema = 'public'."""
 
+# Colunas que o chat NUNCA le, em qualquer tabela. Na duvida, bloqueamos.
+COLUNAS_BLOQUEADAS = re.compile(
+    r"passw|senha|token|secret|segredo|api_?key|(^|_)key(_|$)"
+    r"|chave_(api|secreta|privada|acesso|pix)|credential|credencia|private|privad"
+    r"|refresh|webhook|(^|_)hash|pwd|cookie|(^|_)otp|authorization|certificad"
+    r"|json|invoice_url|^cpf$|^rg$",
+    re.IGNORECASE,
+)
+TIPOS_BLOQUEADOS = {"json", "jsonb"}  # campo livre: pode guardar qualquer coisa
+# para o banco que nao foi preparado por nos: a sessao ja nasce sem poder escrever
+SESSAO_DE_LEITURA = ("-c default_transaction_read_only=on -c statement_timeout=15000 "
+                     "-c search_path=public -c timezone=America/Sao_Paulo")
+
 TIPOS_CURTOS = {
     "character varying": "varchar",
     "timestamp with time zone": "timestamptz",
@@ -40,37 +60,147 @@ class ErroBanco(Exception):
     """O banco nao pode ser aberto. A mensagem diz o que verificar."""
 
 
-def conectar(nome_banco=None, usuario=config.USUARIO_LEITURA, senha="PG_SENHA_LEITURA"):
+def coluna_bloqueada(coluna, tipo):
+    return tipo in TIPOS_BLOQUEADOS or bool(COLUNAS_BLOQUEADAS.search(coluna))
+
+
+def conectar(nome_banco=None, usuario=config.USUARIO_LEITURA, senha="PG_SENHA_LEITURA",
+             host=config.ESTE_PC, porta=config.PG_PORTA, opcoes=""):
     """Abre uma conexao. "senha" e o NOME da variavel no arquivo .env."""
     try:
         return psycopg.connect(
-            host=config.ESTE_PC,
-            port=config.PG_PORTA,
+            host=host,
+            port=porta,
             dbname=nome_banco or NOME_BANCO,
             user=usuario,
             password=config.ler_env().get(senha, ""),
             connect_timeout=5,
+            options=opcoes,
+            sslmode="prefer" if host == config.ESTE_PC else "require",  # fora do PC, so cifrado
         )
     except psycopg.OperationalError as erro:
-        raise ErroBanco(
-            f"Não consegui abrir o banco {nome_banco or NOME_BANCO}. "
-            "Ligue o PostgreSQL com o iniciar.bat."
-        ) from erro
+        o_que_fazer = ("Ligue o PostgreSQL com o iniciar.bat." if host == config.ESTE_PC
+                       else "Confira se ele está ligado e se a conexão da empresa está certa.")
+        raise ErroBanco(f"Não consegui abrir o banco {nome_banco or NOME_BANCO}. {o_que_fazer}") from erro
+
+
+@dataclass
+class Acesso:
+    """O que uma pessoa pode ler, e por onde. Vale por uma pergunta."""
+
+    banco: str
+    usuario: str = config.USUARIO_LEITURA
+    senha: str = "PG_SENHA_LEITURA"
+    host: str = config.ESTE_PC
+    porta: int = config.PG_PORTA
+    filtros: tuple = ()
+    restricoes: tuple = ()  # os filtros da pessoa, em texto, para avisar que ela ve so uma parte
+    bloqueio: str = ""  # por que a pessoa nao ve dado nenhum, em texto para ela (vazio: ve)
+    cobrir: bool = False  # o banco nao foi preparado por nos: aqui escondemos as colunas de senha
+
+    def conectar(self):
+        if not self.banco:  # empresa sem banco: nunca cair no da casa, que e o padrao de conectar
+            raise ErroBanco(self.bloqueio)
+        return conectar(self.banco, self.usuario, self.senha, self.host, self.porta, SESSAO_DE_LEITURA)
+
+    def buscar(self, sql, parametros=None):
+        with self.conectar() as conexao:
+            conexao.read_only = True
+            return conexao.execute(sql, parametros).fetchall()
+
+    @cached_property
+    def existentes(self):
+        """Todas as tabelas do banco, inclusive as que o chat nao le."""
+        return {nome for (nome,) in self.buscar(
+            "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = 'public' AND c.relkind IN ('r', 'v', 'm', 'f', 'p')")}
+
+    @cached_property
+    def _todas_as_colunas(self):
+        colunas = {}
+        for tabela, coluna, tipo in self.buscar(
+                "SELECT table_name, column_name, data_type FROM information_schema.columns "
+                "WHERE table_schema = 'public' ORDER BY table_name, ordinal_position"):
+            if not (self.cobrir and coluna_bloqueada(coluna, tipo)):
+                colunas.setdefault(tabela, []).append((coluna, TIPOS_CURTOS.get(tipo, tipo)))
+        return colunas
+
+    @cached_property
+    def fontes(self):
+        """{tabela: SELECT com o pedaco permitido}. Vazio quando a pessoa le as tabelas inteiras."""
+        if not (self.filtros or self.cobrir):
+            return {}
+        nomes = {tabela: [coluna for coluna, _ in campos] for tabela, campos in self._todas_as_colunas.items()}
+        return regras.fontes(self.filtros, nomes, self.ligacoes)
+
+    @cached_property
+    def ligacoes(self):
+        """As chaves estrangeiras de uma coluna so: (tabela, coluna, destino, coluna do destino)."""
+        return self.buscar(
+            """SELECT origem.relname, a.attname, destino.relname, b.attname
+               FROM pg_constraint c
+               JOIN pg_class origem ON origem.oid = c.conrelid
+               JOIN pg_class destino ON destino.oid = c.confrelid
+               JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
+               JOIN pg_attribute b ON b.attrelid = c.confrelid AND b.attnum = c.confkey[1]
+               WHERE c.contype = 'f' AND cardinality(c.conkey) = 1
+                 AND origem.relnamespace = 'public'::regnamespace
+                 AND destino.relnamespace = 'public'::regnamespace""")
+
+    @cached_property
+    def colunas(self):
+        """{tabela: [(coluna, tipo)]} do que a pessoa pode ler."""
+        if self.bloqueio:
+            return {}
+        inteiras = not (self.filtros or self.cobrir)
+        return {tabela: campos for tabela, campos in self._todas_as_colunas.items()
+                if inteiras or tabela in self.fontes}
+
+    def preparar(self, sql):
+        """O SQL que vai rodar: conferido e, se for o caso, so com o pedaco permitido."""
+        arvore = validador.validar(sql, self.colunas, self.existentes)
+        return validador.escrever(validador.cobrir(arvore, self.fontes))
+
+
+_acesso = ContextVar("acesso", default=None)
+
+
+def acesso_atual():
+    acesso = _acesso.get()
+    if not acesso:  # esquecer de dizer quem le nunca pode abrir o banco de alguem
+        raise ErroBanco("Não sei de qual empresa são os dados. Entre de novo.")
+    return acesso
+
+
+@contextmanager
+def usar(acesso):
+    """Dentro deste bloco (e so nesta linha de execucao), os dados sao os deste acesso."""
+    anterior = _acesso.set(acesso)
+    try:
+        yield acesso
+    finally:
+        _acesso.reset(anterior)
+
+
+def limites():
+    """O que o modelo precisa saber sobre o alcance da pessoa ("" = ela ve tudo)."""
+    acesso = acesso_atual()
+    if acesso.bloqueio:
+        return f"Esta pessoa não vê nenhum dado da empresa agora. Se ela pedir dados, explique: {acesso.bloqueio}"
+    if acesso.restricoes:
+        return (f"Esta pessoa vê só uma parte dos dados ({'; '.join(acesso.restricoes)}), e o programa já "
+                "aplica isso sozinho: não repita esse filtro no SQL. Os totais são só dessa parte, "
+                "nunca da empresa inteira: deixe isso claro na resposta.")
+    return ""
 
 
 def _buscar(sql, parametros=None):
-    with conectar() as conexao:
-        conexao.read_only = True
-        return conexao.execute(sql, parametros).fetchall()
+    return acesso_atual().buscar(sql, parametros)
 
 
 def listar_tabelas():
-    """Nomes das tabelas que o usuario do chat pode ler."""
-    linhas = _buscar(
-        "SELECT DISTINCT table_name FROM information_schema.columns "
-        "WHERE table_schema = 'public' ORDER BY 1"
-    )
-    return [nome for (nome,) in linhas]
+    """Nomes das tabelas que a pessoa pode ler."""
+    return sorted(acesso_atual().colunas)
 
 
 def _ligacoes(tabelas):
@@ -120,19 +250,6 @@ def _indices(tabelas):
     return indices
 
 
-def _colunas(tabelas):
-    """{tabela: [(coluna, tipo)]}, so com o que o chat pode ler."""
-    colunas = {}
-    for tabela, coluna, tipo in _buscar(
-        """SELECT table_name, column_name, data_type FROM information_schema.columns
-           WHERE table_schema = 'public' AND table_name = ANY(%s)
-           ORDER BY table_name, ordinal_position""",
-        (tabelas,),
-    ):
-        colunas.setdefault(tabela, []).append((coluna, TIPOS_CURTOS.get(tipo, tipo)))
-    return colunas
-
-
 def descrever_tabelas(nomes):
     """Descreve as tabelas pedidas, com os indices, e, se couber, as vizinhas."""
     catalogo = [DESCRICAO_DO_CATALOGO] if CATALOGO in nomes else []
@@ -142,7 +259,7 @@ def descrever_tabelas(nomes):
     referenciadas = {destino for _, _, destino in _ligacoes(nomes)}
     vizinhas = sorted(referenciadas.union(_pontes(nomes)) - set(nomes))
     todas = [*nomes, *vizinhas]
-    colunas = _colunas(todas)
+    colunas = acesso_atual().colunas
     apontam = {(tabela, coluna): destino for tabela, coluna, destino in _ligacoes(todas)}
     indices = _indices(todas)
 
@@ -175,12 +292,14 @@ def consultar(sql):
     Devolve (colunas, linhas, cortado). "cortado" e True quando havia mais
     linhas do que o limite, para ninguem achar que viu o resultado inteiro.
     """
+    acesso = acesso_atual()
+    sql = acesso.preparar(sql)
     try:
         return _executar(sql)
     except psycopg.errors.InsufficientPrivilege:
         # "*" pede tambem as colunas bloqueadas, e o PostgreSQL recusa a consulta toda
-        citadas = [t for t in listar_tabelas() if re.search(rf"\b{t}\b", sql, re.IGNORECASE)]
-        colunas = _colunas(citadas)
+        colunas = {tabela: campos for tabela, campos in acesso.colunas.items()
+                   if re.search(rf"\b{tabela}\b", sql, re.IGNORECASE)}
     try:
         return _executar(_escrever_colunas(sql, colunas))
     except psycopg.errors.InsufficientPrivilege:  # "*" sem o nome da tabela
@@ -189,9 +308,8 @@ def consultar(sql):
 
 def _executar(sql):
     # o limite vai na propria consulta: o PostgreSQL para cedo e so manda essas linhas
-    sql = re.sub(r";\s*(--[^\n]*)?$", "", sql.strip())  # ";" no fim, com ou sem comentario
     limitada = f"SELECT * FROM (\n{sql}\n) AS consulta LIMIT {MAXIMO_DE_LINHAS + 1}"
-    with conectar() as conexao:
+    with acesso_atual().conectar() as conexao:
         conexao.read_only = True
         # prepare=True faz o PostgreSQL recusar dois comandos no mesmo texto
         cursor = conexao.execute(limitada, prepare=True)

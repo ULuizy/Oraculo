@@ -6,6 +6,9 @@ psycopg==3.3.10
 psycopg-binary==3.3.10
 tzdata==2026.6
 
+# le o SQL que a IA escreve, para o validador e os filtros (sem outras dependencias)
+sqlglot==30.41.0
+
 # terminal
 prompt_toolkit==3.0.53
 wcwidth==0.9.6

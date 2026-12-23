@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from app.api import sessoes
 from app.api.esquemas import Cadastro, Entrada, TrocaDeSenha
-from app.api.sessoes import SessaoAtual
+from app.api.sessoes import SessaoDeQuemEntrou
 from app.nucleo import usuarios
 
 rotas = APIRouter()
@@ -43,7 +43,7 @@ def cadastrar(corpo: Cadastro, pedido: Request, resposta: Response):
 
 
 @rotas.post("/senha")
-def trocar_senha(corpo: TrocaDeSenha, sessao: SessaoAtual):
+def trocar_senha(corpo: TrocaDeSenha, sessao: SessaoDeQuemEntrou):
     sessoes.contar_tentativa(sessao.usuario)
     try:
         # as outras sessoes desse usuario caem sozinhas; esta continua
@@ -55,6 +55,7 @@ def trocar_senha(corpo: TrocaDeSenha, sessao: SessaoAtual):
         sessoes.esquecer_senhas_erradas(sessao.usuario)
         raise
     sessoes.esquecer_senhas_erradas(sessao.usuario)
+    sessao.senha_provisoria = None
     return {}
 
 

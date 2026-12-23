@@ -9,7 +9,7 @@ import json
 import threading
 import traceback
 
-from app.nucleo import armazem, banco, chat, contas, internet, memoria, modelo
+from app.nucleo import armazem, atendimento, banco, chat, contas, internet, memoria, modelo
 
 # ha uma placa de video so: uma pergunta por vez
 MODELO_OCUPADO = threading.Lock()
@@ -66,14 +66,15 @@ def atender(sessao, pergunta, enviar):
     if contas.eh_comando(pergunta):
         return _executar_comando(sessao, pergunta, enviar)
     tela = TelaWeb(enviar)
+    historico = sessao.historico  # se o gestor mudar o acesso no meio, a sessao ganha outro, vazio
     if MODELO_OCUPADO.locked():
         tela.passo("Na fila, já vou te atender", "esperar()")
     with MODELO_OCUPADO, armazem.como(sessao.usuario):
         try:
             chat.garantir_modelo(tela)
-            resposta = chat.responder(pergunta, tela, tuple(sessao.historico))
+            resposta = atendimento.responder(pergunta, tela, tuple(historico))
         except Desconectou:
-            chat.guardar_no_historico(sessao.historico, pergunta, chat.INTERROMPIDA)
+            chat.guardar_no_historico(historico, pergunta, chat.INTERROMPIDA)
             raise
         except chat.ConsultaFalhou as falha:
             resposta = chat.nota_da_falha(falha)
@@ -82,11 +83,11 @@ def atender(sessao, pergunta, enviar):
             resposta = str(erro)
             enviar("erro", resposta)
         else:
-            chat.guardar_no_historico(sessao.historico, pergunta, resposta)
+            chat.guardar_no_historico(historico, pergunta, resposta)
             enviar("fim", "")
             _aprender(pergunta, enviar)
             return
-        chat.guardar_no_historico(sessao.historico, pergunta, resposta)
+        chat.guardar_no_historico(historico, pergunta, resposta)
 
 
 async def _proximo(fila):

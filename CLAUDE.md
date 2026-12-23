@@ -9,6 +9,12 @@ antes de mudar dados de modelos ou preços.
 ## O projeto
 Assistente em português que conversa sobre qualquer assunto (como um GPT) e **consulta o
 banco sempre que a pergunta pedir dados da empresa**.
+
+**Objetivo do produto (dito pelo usuário em 22/12/2026: "nunca esqueça disso"):** empresas conectam o
+próprio banco de dados de forma fácil, escolhem IA local ou na nuvem (como o GPT) e consultam seus
+dados conversando. Toda decisão deve aproximar disso. **Os 4 objetivos e
+o andamento de cada um estão em `app/OBJETIVOS.md`: leia antes de mudar algo grande e atualize o status.** Ainda faltam: tela para conectar um banco (hoje
+é por comando, `empresas.bat`, e só PostgreSQL), IA na nuvem (hoje só Ollama) e a camada semântica por empresa.
 Fase atual: protótipo no PC, no terminal e na web (FastAPI + Vue 3). Depois: servidor na nuvem.
 
 ## Como me ajudar
@@ -22,25 +28,30 @@ Fase atual: protótipo no PC, no terminal e na web (FastAPI + Vue 3). Depois: se
 - Sem código repetido, morto ou "para o futuro".
 - Erros com mensagem que diga o que fazer; o chat não pode cair por uma pergunta.
 - Nunca esconder informação (ex.: resultado cortado, resposta sem consultar o banco).
+- **Tabela do Oráculo sempre com índices (regra do usuário, 23/12/2026):** ao criar ou mudar uma, ponha em
+  `INDICES` (`scripts/preparar_memoria.py`) um para cada ligação e cada coluna buscada, e a busca no teste
+  `test_toda_tabela_tem_chave_e_indice...`. Vale só para os nossos bancos: no da empresa, só lemos.
 - Biblioteca padrão primeiro; dependência nova exige motivo e entra no `requirements.txt`.
 
 ## Estrutura
 ```
 app/config.py
-app/nucleo/    chat.py (fluxo), modelo.py (LLM), banco.py, internet.py, memoria.py, armazem.py,
-               usuarios.py (login), contas.py (/usuario), permissoes.py, administracao.py, servicos.py
+app/nucleo/    chat.py (fluxo), decisao.py (o que consultar), modelo.py (LLM), banco.py, internet.py, memoria.py, armazem.py,
+               usuarios.py (login), contas.py (/usuario), permissoes.py, administracao.py, servicos.py,
+               atendimento.py (porta única para o chat), empresas.py, gestao.py (o que o gestor faz),
+               validador.py, filtros.py
 app/terminal/  conversa.py (laço e comandos), janela.py, tela.py, monitor.py, area_de_transferencia.py
-app/api/       aplicacao.py (monta o FastAPI), rotas/ (conta, conversa, ia, administracao), sessoes.py,
+app/api/       aplicacao.py (monta o FastAPI), rotas/ (conta, conversa, ia, administracao, empresa), sessoes.py,
                esquemas.py (Pydantic), transmissao.py (resposta aos poucos), protecao.py (CSP, limites)
                nucleo não importa terminal nem api
-oraculo/   ALMA.md (personalidade), BANCO.md (o que são as tabelas que o modelo confunde),
+oraculo/   ALMA.md (personalidade; ALMA_PADRAO.md é o modelo das empresas novas), BANCO.md (o que são as tabelas que o modelo confunde),
            MEMORIA.md (anotações à mão; pessoal, fora do repositório)
 scripts/   instalar.py, preparar_banco.py (cluster, dump, permissões),
-           preparar_memoria.py (banco "oraculo"), criar_banco.py ("loja"), usuarios.py
-testes/    test_fluxo.py, test_api.py, test_seguranca.py, avaliar_modelo.py
+           preparar_memoria.py (banco "oraculo"), criar_banco.py ("loja"), usuarios.py, empresas.py
+testes/    test_fluxo.py, test_api.py, test_seguranca.py, test_empresas.py, avaliar_modelo.py
 dados/     dump, cluster pg/, acesso_do_chat.txt   (sensível)
 postgres/  PostgreSQL 15.20 portátil        .venv/  bibliotecas
-instalar.bat, iniciar.bat, parar.bat, web.bat, usuarios.bat, requirements.txt
+instalar.bat, iniciar.bat, parar.bat, web.bat, usuarios.bat, empresas.bat, requirements.txt
 E:\Frontend Oraculo\  tela web em Vue 3 + Vite, outro repositório: src/paginas, src/componentes (admin/),
            src/estado (dados divididos), src/alma (íris e céu), src/estilos, testes/. O servidor entrega dist/
 ```
@@ -60,8 +71,13 @@ E:\Frontend Oraculo\  tela web em Vue 3 + Vite, outro repositório: src/paginas,
 - `.venv\Scripts\python -m scripts.preparar_memoria` (idempotente; nada é apagado)
 
 ## Como o chat funciona
-1. O modelo vê os nomes das tabelas e o `oraculo/BANCO.md` e escolhe até 5, ou nenhuma
-   (conversa comum).
+0. **A LLM decide sozinha o que consultar** (pedido do usuário, 22/12/2026; `decisao.py`): recebe as
+   ferramentas `consultar_banco` e `pesquisar_internet` e pede nenhuma, uma ou as duas. Depois de cada
+   consulta decide de novo, vendo o resultado (até 3.000 caracteres); cada fonte é usada no máximo uma
+   vez. Vale para qualquer modelo: quem não tem "tools" na ficha do Ollama recebe a escolha como JSON
+   (`modelo.escolher_ferramentas`). A decisão **não** lê a lista de tabelas. As ferramentas não têm
+   argumentos de propósito: SQL e texto da busca são escritos em etapas próprias.
+1. No banco: o modelo vê os nomes das tabelas e o `oraculo/BANCO.md` e escolhe até 5, ou nenhuma.
 2. Recebe colunas, chaves estrangeiras e índices delas, das referenciadas e das que ligam
    duas delas, e escreve até 5 consultas (uma por informação pedida).
 3. O programa executa uma a uma (um comando por vez é trava de segurança); com erro, pede
@@ -102,7 +118,8 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
 - Login por **e-mail** e senha (pedido do usuário, 21/12/2026); o banco guarda só o hash (scrypt
   com sal; SHA-256 nas contas antigas). Contas antigas com nome simples (`camila`) continuam
   entrando até ganharem e-mail (`usuarios.bat unir camila EMAIL`). Conta nova: convite
-  (`usuarios.bat convite`, 1 pessoa, 7 dias) ou `usuarios.bat criar EMAIL`. **Nunca abrir
+  (`usuarios.bat convite EMPRESA`, 1 conta, 7 dias) ou `usuarios.bat criar EMAIL EMPRESA`, sempre de **Empresa**; as de
+  funcionário, só de dentro da conta da empresa. **Nunca abrir
   cadastro sem convite**: o link é público. Dados de conta: ver "Segurança" (comando `/usuario`
   e Trocar senha, no menu da conta). `oraculo_app` não remove usuário nem cria convite. 5 senhas erradas
   bloqueiam o nome por 5 min (qualquer um pode provocar isso). Sessões ficam na memória do
@@ -114,8 +131,12 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
   baixada). A **alma** (`src/alma/`) é uma íris em SVG que respira, olha para o mouse e muda com o
   estado (repouso, ouvindo, pensando, respondendo, lembrando, atenção); fundo em canvas.
   Em 22/12/2026 o usuário pediu "algo incrível" e, depois, que **não pesasse de forma alguma**: o
-  céu (`ceu.js`) é uma imagem desenhada uma vez por tamanho de tela; só a íris principal se mexe,
-  a 30 quadros por segundo; ondas e pontos de luz (`efeitos.js`) existem por um ou dois segundos.
+  céu parado durou pouco (o usuário sentiu falta) e virou duas telas WebGL: a névoa (`nevoa.js`) muda de
+  forma, desenhada a 1/5 do tamanho e 10 vezes por segundo; as estrelas (`estrelas.js`) sobem, cintilam,
+  mergulham na íris quando ela pensa e formam constelações, no mouse e em dois pontos que passeiam
+  sozinhos. O JavaScript só calcula posições; uma camada só, 30 quadros por segundo. Se o Windows tirar
+  a placa do navegador, o céu se refaz (`webglcontextrestored`). Ondas e pontos de luz (`efeitos.js`)
+  existem por um ou dois segundos.
   A íris viaja entre as telas (View Transitions, `transicao.js`; só ela é fotografada,
   senão a página não aceita cliques durante a viagem), borda que acende no mouse (`luz.js`) e texto
   que acende ao chegar. Intensidade: `AJUSTES` em `src/alma/ajustes.js`. Com movimento reduzido no
@@ -125,8 +146,8 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
   caixa enquanto a pessoa digita, pisca, e os anéis acompanham o olhar. Com a aba
   escondida, a animação para.
 - **Desempenho é exigência do usuário (22/12/2026): front e back leves.** Placa de vídeo com a conversa
-  aberta: de 12,6% para 0,6% (medida num Chrome de teste). Não voltar atrás: nada de céu animado, de
-  `backdrop-filter`, de animação CSS sem fim (só o cursor e o "pensando", enquanto responde) nem de
+  aberta: de 12,6% para cerca de 2%, com o céu vivo (medida num Chrome de teste). Não voltar atrás: nada de céu em canvas 2D do
+  tamanho da tela nem de névoa em resolução cheia, de `backdrop-filter`, de animação CSS sem fim (só o cursor e o "pensando", enquanto responde) nem de
   variável CSS no `html` a cada quadro; no motor da alma, medir tudo antes de mexer. Mudou o visual?
   Meça de novo.
 - **Nunca `localhost` no código, use `config.ESTE_PC`:** o Windows tenta antes o IPv6, onde o Ollama não
@@ -168,9 +189,49 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
 - Senha: `sessoes.contar_tentativa` conta **antes** de conferir; contar depois deixava tentativas
   simultâneas furarem o limite de 5.
 
+## Empresas (objetivo 3, feito em 23/12/2026)
+- Uma pergunta só chega ao chat por `atendimento.responder`: pega o `banco.Acesso` de quem fala
+  (`empresas.acesso()`) e só então chama `chat.responder`. Sem acesso
+  definido, `banco.acesso_atual` levanta erro: **falha fechado, nunca abre o banco da casa**.
+- Caminho do SQL: `validador.validar` (sqlglot; lista do que pode, não do que não pode) ->
+  `validador.cobrir` (troca cada tabela pelo SELECT de `filtros.fontes`) -> sessão somente leitura.
+  O que roda é o SQL **refeito** pelo sqlglot, nunca o texto original. Função nova precisa entrar em
+  `FUNCOES_LIBERADAS`. O `OFFSET 0` do filtro é de propósito: impede que mensagem de erro mostre valor
+  de linha escondida.
+- **Filtros são de cada funcionário** (pedido do usuário, 23/12/2026): nome, valores e regras ficam em
+  `filtros_da_pessoa` e se editam na ficha dele. `regras_de_filtro` só guarda o filtro fixo de empresas que dividem um
+  banco.
+- Filtro: regra por tabela/coluna (`*` = todas; coluna vazia = livre); sem regra segue as chaves
+  estrangeiras; sem caminho, bloqueia. Conta nova não vê nada até o gestor liberar (`ve_tudo` ou filtro).
+- A primeira empresa (id 1, `empresas.DA_CASA`) é o banco e os textos que já existiam. Nas outras,
+  `ALMA.md`/`BANCO.md`/`MEMORIA.md` ficam em `oraculo/empresas/ID/` (fora do git) e as colunas de senha são
+  escondidas pelo programa (`Acesso.cobrir`), porque o banco delas não foi preparado por nós.
+- O gestor escreve só por funções `SECURITY DEFINER` de `preparar_memoria.py`, que conferem no banco
+  se ele é gestor e se a conta é da empresa dele. Elas nunca dão o papel de administrador.
+- **Papéis (ditos pelo usuário em 23/12/2026):** o administrador é só o superusuário do sistema geral. O
+  papel `gestor` virou **`empresa`**: toda conta criada no PC é de Empresa, e as de funcionário só nascem
+  de dentro dela (`gestao.criar_funcionario` ou convite da página). A empresa também gera senha e **apaga**.
+  No código, "gestor" ainda é o nome de quem gere (`SessaoDoGestor`, `empresa_do_gestor`); na tela, nunca.
+- Conta nova no PC exige o nome da empresa, e nome novo cadastra uma empresa **sem banco**: nunca escolher
+  a empresa 1 por padrão, a conta nova mandaria nos dados do usuário. Sem banco, `Acesso.bloqueio` explica à
+  pessoa e `Acesso.conectar` recusa (o padrão de `banco.conectar` é o banco da casa). Conectar depois:
+  `empresas.bat conectar`.
+- Contas só nascem pela função `criar_conta`; o app perdeu o INSERT em `usuarios` e o UPDATE em `convites`.
+- Senha gerada pelo gestor é provisória (`usuarios.senha_provisoria`): `SessaoAtual` recusa tudo até a
+  pessoa criar a dela; só `/api/senha` usa `SessaoDeQuemEntrou`. A pessoa vê quem
+  a gerou (`senha_gerada_por`). Só vale para funcionário: de quem tem papel, tira-se o papel antes. O usuário
+  sabe que um gestor ainda pode entrar com a provisória e ler a memória, mas não escondido.
+- **Auditoria: retirada a pedido do usuário em 23/12/2026; não recriar sem ele pedir.** No banco real, a tabela
+  `auditoria` antiga ficou, sem uso e sem acesso do app: só apagar se ele pedir.
+- Mudou o acesso: `sessoes.recomecar_conversas_de` esvazia o histórico, que tinha dados antigos.
+- Migração feita no banco real em 23/12/2026; cópia de antes em `dados/oraculo_antes_das_empresas_*.sql`.
+- Testes: 172 no servidor (32 em `test_empresas.py`, que tentam vazar e escrever) e 8 na tela; página
+  percorrida no Chrome com modelo de mentira (computador e 360 px). **Não testado:** modelo real com
+  filtros, banco de outra máquina, celular de verdade.
+
 ## Internet (`app/internet.py`)
-- Com `/web pergunta`, ou sozinho: só quando nada foi consultado no banco,
-  `chat.decidir_pesquisa` monta a busca (pedido do usuário). Ela **só recebe o que a pessoa
+- Com `/web pergunta`, ou quando a LLM pede (`decisao.py`), também junto com o banco. O texto da busca
+  sai de `chat.montar_busca`, que pode devolver vazio (não pesquisa) e **só recebe o que a pessoa
   digitou**: nunca mandar respostas, memória ou dados do banco para ela nem para a busca
   (Tavily, chave `TAVILY_API_KEY` no `.env`; sem chave não pesquisa). A tela sempre mostra o
   que foi buscado. Texto de site é informação, não ordem; as fontes são postas pelo programa.
@@ -210,28 +271,29 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
   ligada ao usuário do Windows (`usuarios.bat vincular EMAIL`; sem ligação, o próprio usuário
   do Windows). Só o `usuarios.bat unir` move memória de um dono para outro (migração manual).
 - **Página "Alma" da tela web** (pedido do usuário, 21/12/2026): mostra a alma (`ALMA.md`),
-  as anotações (`MEMORIA.md`) e a memória aprendida. **Alma e anotações são únicas** (as que já
-  existem no projeto, iguais para todas as pessoas); a memória aprendida é de cada conta.
+  as anotações (`MEMORIA.md`) e a memória aprendida. **Regra do sistema, sempre
+  (dita pelo usuário em 23/12/2026): cada empresa tem o seu núcleo (alma e anotações); a conta Empresa e os
+  funcionários dela veem esse núcleo, e o de nenhuma outra.** Empresa sem alma própria usa `ALMA_PADRAO.md`, nunca a
+  da primeira (`memoria.alma`). A memória aprendida é de cada conta, e a empresa não a vê.
   Qualquer pessoa vê tudo isso da própria conta; só o administrador (ferramenta `EDITAR_IA`) vê
   a memória de outros e altera alma, anotações e memória. O servidor confere em toda rota
   (`/api/ia`, `/api/ia/texto`, `/api/ia/memoria`), não a tela. Salvar alma ou anotações grava o
   arquivo e guarda a versão anterior em `oraculo/versoes_antigas/` (fora do git); memória:
   incluir, trocar (esquece a antiga e grava a nova) e esquecer, pelo `memoria.guardar`. Nada é
-  apagado. As anotações aparecem a todos: não ponha nelas o que só o administrador deve ver.
+  apagado. As anotações aparecem a toda a empresa: não ponha nelas o que só o administrador deve ver.
   Não há registro de **quem** mudou.
 - O programa só escreve em `ALMA.md` e `MEMORIA.md` quando o administrador salva pela página Alma. As linhas `- ` do `MEMORIA.md`
   são lidas como anotações; exemplos ficam em `<!-- -->`, sem `- `.
 - Regras fixas (não inventar, somente leitura) ficam no código, não na alma.
-- Não há reorganização periódica da memória. `MEMORIA.md` ainda é um só para todos: com vários
-  usuários, deve virar regras da empresa.
+- Não há reorganização periódica da memória.
 
 ## Segurança (não afrouxar sem o usuário pedir)
 - **Mudar dados e apagar (pedido do usuário, 21/12/2026) valem só para o banco do próprio
   Oráculo** (`usuarios`, `lembrancas`, `papeis`), **nunca para os dados da empresa**: o chat só
   lê a empresa, e o usuário `chat_admin` (que existiu por engano) foi removido.
-- **Apagar: só uma conta inteira, só o administrador, só pela tela de administração** (pedido
-  do usuário em 21/12/2026, depois de avisado de que a regra antiga era "nunca"). `oraculo_app`
-  continua sem DELETE e TRUNCATE nas tabelas: só executa a função `apagar_conta` (`SECURITY
+- **Apagar: só uma conta inteira, só pela tela: o administrador, qualquer uma; o gestor, as dos
+  funcionários da empresa dele** (pedidos do usuário em 21 e 23/12/2026; a regra antiga era "nunca"). `oraculo_app`
+  continua sem DELETE e TRUNCATE nas tabelas: só executa as funções `apagar_conta` e `apagar_subconta` (`SECURITY
   DEFINER`), que tira a conta, a memória dela (também as esquecidas), os papéis e o e-mail dos
   convites. `contas.apagar` exige o e-mail digitado, recusa a própria conta e quem tem papel
   (senão viraria jeito de tirar papel pela web). Não tem volta. Fora isso, nada é apagado:
@@ -241,9 +303,12 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
   conta (nome de exibição, e-mail); o **administrador** muda a de qualquer um, e só ele redefine
   a senha de outro (gerada e mostrada uma vez). A própria senha só por Trocar senha (menu da conta), que pede a
   atual. Trocar e-mail leva memória e papéis junto pela função `trocar_email` do banco `oraculo`
-  (`SECURITY DEFINER`; só `oraculo_app` executa). **Papéis** (quem é administrador) só se
-  concedem no PC: `usuarios.bat permitir`; nem o administrador promove alguém pelo chat.
-- **Administrador**: uma conta só, a do e-mail do usuário (as antigas `luiz` e `luizh` foram
+  (`SECURITY DEFINER`; só `oraculo_app` executa). **Administrador** só se
+  cria no PC e com o código: `usuarios.bat superusuario` (pedido do usuário, 23/12/2026). O código nasce em
+  `usuarios.bat codigo` (hash em `codigo_do_superusuario`, que o app não lê) e é pedido também para mexer na conta
+  de um superusuário, senão trocar a senha dela seria atalho. **O Claude nunca deve rodar `codigo`: o segredo é do usuário.**
+  O papel Empresa também pode ser dado pela própria empresa a alguém dela.
+- **Administrador**: hoje, só a conta do e-mail do usuário (as antigas `luiz` e `luizh` foram
   unidas), usada na web e no terminal. Papéis na tabela `papeis`; o app só lê. Ferramentas e
   papéis em `app/permissoes.py` (o administrador recebe também as futuras).
 - O chat entra como `chat_leitura`: SELECT por coluna, somente leitura, limite de 15 s.
@@ -260,8 +325,7 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
   linhas são transmitidas.
 - Senhas só no `.env`. `.env` e `dados/` nunca vão para repositório.
 - **Não exibir linhas do banco real nem do dump** ao investigar; só estrutura.
-- A web já tem login, mas **não separa os dados**: quem entra vê tudo o que o chat lê. Pendente:
-  separar por cliente/usuário antes de dar acesso a quem não pode ver tudo.
+- Dados separados por empresa e por pessoa: ver "Empresas". Quem tem `ve_tudo` vê tudo da empresa.
 
 ## Situação atual (21/12/2026)
 - Dump restaurado (PostgreSQL 15, sem erros): na época, 190 tabelas liberadas, 50 bloqueadas.
@@ -306,11 +370,17 @@ Migração e revisão (22/12/2026): 127 testes do servidor e 8 da tela passam. O
 console escondido, com teclas simuladas e modelo de mentira (pergunta, memória, `/alma`, `sair`); a
 etapa do instalador que monta a tela e o `npm run dev` também foram testados. **Falta o modelo real.**
 
+Decisão por ferramentas (22/12/2026): 137 testes do servidor e 8 da tela passam; no Chrome, com modelo de
+mentira, os quatro caminhos (nada, banco, internet, os dois) mostram os selos certos. **Não testado com
+modelo real: nem o acerto nem o tempo.** Com a chave da busca, toda pergunta de banco faz uma decisão a
+mais depois do resultado; se pesar, é o primeiro lugar para cortar. `avaliar_modelo` mede as decisões
+(`CAMINHOS`, 19 perguntas) antes do SQL.
+
 ## Próximos passos
 1. Testar o chat com o modelo real; anotar perguntas que o usuário quer que funcionem.
 2. Rodar `testes.avaliar_modelo` com o `gemma4:12b` e o `qwen3:8b`.
 3. Descrever no `oraculo/BANCO.md` as tabelas que o modelo confundir.
-4. Testar o chat web pelo túnel; separar os dados por cliente. 5. Nuvem.
+4. Testar o chat web pelo túnel. 5. Camada semântica por empresa, IA na nuvem e tela para conectar o banco.
 
 ## Sobre este PC
 - O processador registra erro de hardware (WHEA 18) e o PC reinicia sozinho.

@@ -1,9 +1,13 @@
 """A alma e a memoria do Oraculo.
 
 oraculo/ALMA.md     quem ele e e como fala (voce edita; na tela, so o administrador)
-oraculo/MEMORIA.md  anotacoes que voce escreve a mao (idem)
+oraculo/MEMORIA.md  a memoria da empresa: anotacoes que voce escreve a mao (idem)
 oraculo/BANCO.md    como o banco da empresa se organiza (voce edita)
 banco "oraculo"     o que ele aprendeu nas conversas (veja armazem.py)
+
+Cada empresa tem o seu nucleo (alma e memoria), visto por todos dela e por mais ninguem. Os arquivos
+acima sao da primeira; os das outras ficam em oraculo/empresas/NUMERO/. Empresa que ainda nao tem
+alma propria usa o modelo, oraculo/ALMA_PADRAO.md. O aprendido e de cada pessoa, so dela.
 
 Tudo e lido a cada pergunta. Ele so aprende com o que a PESSOA escreve,
 nunca com os dados do banco.
@@ -14,9 +18,10 @@ import os
 from datetime import datetime
 
 from app import config
-from app.nucleo import armazem, contas, modelo, permissoes
+from app.nucleo import armazem, contas, empresas, modelo, permissoes
 
 ARQUIVO_ALMA = config.RAIZ / "oraculo" / "ALMA.md"
+ARQUIVO_ALMA_PADRAO = config.RAIZ / "oraculo" / "ALMA_PADRAO.md"
 ARQUIVO_MEMORIA = config.RAIZ / "oraculo" / "MEMORIA.md"
 ARQUIVO_BANCO = config.RAIZ / "oraculo" / "BANCO.md"
 MAXIMO_DE_ITENS = 30  # de cada tipo, para caber no contexto do modelo
@@ -51,9 +56,22 @@ def ler(arquivo):
     return arquivo.read_text(encoding="utf-8-sig").strip() if arquivo.exists() else ""
 
 
+def da_empresa(arquivo):
+    """O mesmo arquivo, na pasta da empresa de quem fala."""
+    empresa = empresas.atual().id
+    if empresa == empresas.DA_CASA:
+        return arquivo
+    return arquivo.parent / "empresas" / str(empresa) / arquivo.name
+
+
+def alma():
+    """A alma da empresa de quem fala; sem uma propria, o modelo (nunca a alma de outra empresa)."""
+    return ler(da_empresa(ARQUIVO_ALMA)) or ler(ARQUIVO_ALMA_PADRAO)
+
+
 def anotacoes(arquivo=None):
-    """As linhas "- " escritas a mao (no MEMORIA.md, se nao disser outro)."""
-    linhas = ler(arquivo or ARQUIVO_MEMORIA).splitlines()
+    """As linhas "- " escritas a mao para a empresa (no MEMORIA.md, se nao disser outro)."""
+    linhas = ler(da_empresa(arquivo or ARQUIVO_MEMORIA)).splitlines()
     return [linha[2:].strip() for linha in linhas if linha.startswith("- ")]
 
 
@@ -80,19 +98,19 @@ def lembrancas_em_texto():
 
 
 def retrato():
-    """O que a tela mostra: a alma e as anotacoes (iguais para todos) e a memoria de quem fala."""
+    """O que a tela mostra: o nucleo da empresa (alma e anotacoes) e a memoria de quem fala."""
     ativas = armazem.listar()
     como_item = lambda tipo: [{"id": i.id, "texto": i.texto} for i in _de_tipo(ativas, tipo)]
-    return {"alma": ler(ARQUIVO_ALMA), "anotacoes": ler(ARQUIVO_MEMORIA),
+    return {"empresa": empresas.atual().nome, "alma": alma(), "anotacoes": ler(da_empresa(ARQUIVO_MEMORIA)),
             "fatos": como_item("fato"), "jeitos": como_item("jeito")}
 
 
 def mudar_texto(nome, texto):
     """Troca a alma ou as anotacoes pelo texto novo. A versao anterior fica guardada."""
-    arquivo = {"alma": ARQUIVO_ALMA, "anotacoes": ARQUIVO_MEMORIA}.get(nome)
-    texto = texto.strip()
-    if not arquivo:
+    if nome not in ("alma", "anotacoes"):
         raise ValueError("Texto desconhecido.")
+    arquivo = da_empresa(ARQUIVO_ALMA if nome == "alma" else ARQUIVO_MEMORIA)
+    texto = texto.strip()
     if len(texto) > MAXIMO_DO_TEXTO:
         raise ValueError(f"O texto pode ter até {MAXIMO_DO_TEXTO} caracteres.")
     if nome == "alma" and not texto:
@@ -101,9 +119,11 @@ def mudar_texto(nome, texto):
     if antigo.strip() == texto:
         return
     if antigo.strip():
-        PASTA_DAS_VERSOES.mkdir(exist_ok=True)
-        copia = PASTA_DAS_VERSOES / f"{arquivo.stem}_{datetime.now():%Y%m%d_%H%M%S}{arquivo.suffix}"
+        pasta = da_empresa(PASTA_DAS_VERSOES)
+        pasta.mkdir(parents=True, exist_ok=True)
+        copia = pasta / f"{arquivo.stem}_{datetime.now():%Y%m%d_%H%M%S}{arquivo.suffix}"
         copia.write_text(antigo, encoding="utf-8")
+    arquivo.parent.mkdir(parents=True, exist_ok=True)
     provisorio = arquivo.with_name(arquivo.name + ".novo")  # grava inteiro ou nada
     provisorio.write_text(texto + "\n", encoding="utf-8")
     os.replace(provisorio, arquivo)
@@ -145,7 +165,7 @@ def contexto():
     """O que o modelo le antes de responder."""
     ativas = armazem.listar()
     partes = [IDENTIDADE, f"Conta de quem fala com você: {conta_em_texto()}.",
-              permissoes.descricao(), contas.PARA_O_MODELO, ler(ARQUIVO_ALMA)]
+              permissoes.descricao(), contas.PARA_O_MODELO, alma()]
     jeitos = [item.texto for item in _de_tipo(ativas, "jeito")]
     if jeitos:
         partes.append(f"Como a pessoa pediu que você aja:\n{_em_lista(jeitos)}")
@@ -220,7 +240,7 @@ def relatorio():
     tudo = armazem.listar(historico=True)
     partes = (
         ("Sua permissão", [permissoes.descricao()]),
-        ("Suas anotações (oraculo/MEMORIA.md)", anotacoes()),
+        ("Memória da empresa (anotações)", anotacoes()),
         ("O que aprendi", [
             f"{item.texto} ({_data(item.criada_em)})"
             for item in tudo if not item.esquecida_em

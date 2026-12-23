@@ -24,13 +24,16 @@ from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 from prompt_toolkit.output import DummyOutput
 
 from app import config
-from app.nucleo import armazem, banco, chat, contas, internet, memoria, modelo, usuarios
+from app.nucleo import (
+    armazem, banco, chat, contas, decisao, empresas, internet, memoria, modelo, usuarios,
+)
 from app.terminal import area_de_transferencia, conversa, monitor
 from app.terminal.janela import Conversa, Janela
 from app.terminal.tela import Tela
 
 TABELAS = json.dumps({"tabelas": ["produtos"]})
 SEM_TABELAS = json.dumps({"tabelas": []})
+BUSCA = json.dumps({"pesquisa": "cotação do euro"})
 SQL = json.dumps({"consultas": ["SELECT count(*) FROM produtos"]})
 DUAS = json.dumps({"consultas": ["SELECT 1", "SELECT 2"]})
 
@@ -38,6 +41,13 @@ DUAS = json.dumps({"consultas": ["SELECT 1", "SELECT 2"]})
 def modelo_de_mentira(*respostas):
     """Troca o modelo por respostas prontas, entregues na ordem."""
     return mock.patch.object(modelo, "perguntar", side_effect=respostas)
+
+
+def a_llm_pede(teste, *decisoes):
+    """As ferramentas que a LLM pede em cada decisao, na ordem."""
+    troca = mock.patch.object(modelo, "escolher_ferramentas", side_effect=list(decisoes))
+    teste.addCleanup(troca.stop)
+    return troca.start()
 
 
 class ArmazemDeMentira:
@@ -66,7 +76,21 @@ class ArmazemDeMentira:
             self.itens.append(armazem.Lembranca(numero, tipo, texto, datetime.now(), None))
 
 
+def usar_empresa_de_mentira(teste, **acesso):
+    """Quem fala e da primeira empresa e ve tudo."""
+    ficticio = banco.Acesso("loja", **acesso)
+    for alvo, nome, valor in (
+        (empresas, "atual", lambda: mock.Mock(id=empresas.DA_CASA, nome="Minha empresa")),
+        (empresas, "acesso", lambda: ficticio),
+        (banco, "acesso_atual", lambda: ficticio),
+    ):
+        troca = mock.patch.object(alvo, nome, valor)
+        troca.start()
+        teste.addCleanup(troca.stop)
+
+
 def usar_armazem_de_mentira(teste):
+    usar_empresa_de_mentira(teste)
     falso = ArmazemDeMentira()
     for nome in ("listar", "mudar", "papeis", "conta"):
         troca = mock.patch.object(armazem, nome, getattr(falso, nome))
@@ -83,6 +107,7 @@ class TestaFluxo(unittest.TestCase):
         self.consultar = self._trocar(banco, "consultar", return_value=resultado)
         self._trocar(banco, "listar_tabelas", return_value=["produtos"])
         self._trocar(banco, "descrever_tabelas", return_value="produtos(id integer)")
+        self.pedir = self._trocar(modelo, "escolher_ferramentas", return_value=[decisao.BANCO])
 
     def _trocar(self, alvo, nome, **opcoes):
         troca = mock.patch.object(alvo, nome, **opcoes)
@@ -126,9 +151,22 @@ class TestaFluxo(unittest.TestCase):
         self.assertIn("primeiros 4", aviso)
 
     def test_conversa_sem_consultar_o_banco(self):
-        with modelo_de_mentira(SEM_TABELAS, "Olá!"):
+        self.pedir.return_value = []
+        with modelo_de_mentira("Olá!") as perguntar:
             self.assertEqual(chat.responder("oi"), "Olá!")
         self.consultar.assert_not_called()
+        perguntar.assert_called_once()  # uma decisao e a resposta, mais nada
+
+    def test_banco_que_nao_tem_a_resposta_vira_conversa_com_aviso(self):
+        tela = mock.Mock()
+        with modelo_de_mentira(SEM_TABELAS, "Não achei."):
+            self.assertEqual(chat.responder("?", tela), "Não achei.")
+        tela.detalhe.assert_called_with("Respondendo sem consultar o banco", sempre=True)
+
+    def test_decisao_mal_formada_nao_derruba_a_conversa(self):
+        self.pedir.side_effect = ValueError("isto não é json")
+        with modelo_de_mentira("Olá!"):
+            self.assertEqual(chat.responder("oi"), "Olá!")
 
     def test_ignora_tabela_que_nao_existe(self):
         with modelo_de_mentira(json.dumps({"tabelas": ["inventada"]}), "Não achei."):
@@ -176,7 +214,8 @@ class TestaFluxo(unittest.TestCase):
 
     def test_modo_quieto_avisa_quando_nao_consulta_o_banco(self):
         saida = io.StringIO()
-        with modelo_de_mentira('{"tabelas": []}', "Oi!"), contextlib.redirect_stdout(saida):
+        self.pedir.return_value = []
+        with modelo_de_mentira("Oi!"), contextlib.redirect_stdout(saida):
             chat.responder("oi", Tela())
         self.assertIn("Respondendo sem consultar o banco", saida.getvalue())
 
@@ -187,7 +226,7 @@ class TestaFluxo(unittest.TestCase):
             conversa.atualizar_memoria("moro em Natal")
         self.assertIn("guardei: Mora em Natal", saida.getvalue())
 
-    def perguntar_na_janela(self, tabelas, resposta, guardar=(), interromper=False):
+    def perguntar_na_janela(self, pedidas, resposta, guardar=(), interromper=False):
         """Faz uma pergunta inteira e devolve o texto que fica na janela, sem cores."""
 
         def perguntar(instrucoes, pergunta, formato=None, ao_receber=None, **_):
@@ -198,11 +237,12 @@ class TestaFluxo(unittest.TestCase):
                     raise KeyboardInterrupt
                 return resposta
             if "tabelas" in formato["properties"]:
-                return tabelas
+                return TABELAS
             if "consultas" in formato["properties"]:
                 return SQL
             return json.dumps({"lembrar": list(guardar), "jeito": [], "esquecer": []})
 
+        self.pedir.return_value = pedidas
         self._trocar(modelo, "esta_carregado", return_value=True)
         saida = Conversa()
         with mock.patch.object(modelo, "perguntar", perguntar):
@@ -212,18 +252,18 @@ class TestaFluxo(unittest.TestCase):
 
     def test_resposta_continua_na_tela_depois_da_memoria(self):
         for passos in (False, True):
-            for tabelas in (TABELAS, SEM_TABELAS):
-                with self.subTest(passos=passos, tabelas=tabelas), \
+            for pedidas in ([decisao.BANCO], []):
+                with self.subTest(passos=passos, pedidas=pedidas), \
                         mock.patch.object(config, "MOSTRAR_PASSOS", passos):
-                    texto = self.perguntar_na_janela(tabelas, "Primeira.\nÚltima.")
+                    texto = self.perguntar_na_janela(pedidas, "Primeira.\nÚltima.")
                     self.assertIn("♦ Primeira.\n  Última.\n", texto)
 
     def test_memoria_aparece_abaixo_da_resposta(self):
-        texto = self.perguntar_na_janela(SEM_TABELAS, "Anotado.", guardar=["Mora em Natal"])
+        texto = self.perguntar_na_janela([], "Anotado.", guardar=["Mora em Natal"])
         self.assertLess(texto.index("Anotado."), texto.index("guardei: Mora em Natal"))
 
     def test_aviso_de_interrompido_fica_em_outra_linha(self):
-        texto = self.perguntar_na_janela(SEM_TABELAS, "Começo", interromper=True)
+        texto = self.perguntar_na_janela([], "Começo", interromper=True)
         self.assertIn("Começo\n(interrompido)", texto)
 
     def test_encurta_resultado_grande(self):
@@ -264,7 +304,7 @@ class TestaFluxo(unittest.TestCase):
             modelo._montar_mensagens("i", pergunta, list(historico))
             return "Oi."
 
-        self._trocar(chat, "buscar_dados", return_value=[])
+        self.pedir.return_value = []
         self._trocar(chat, "conversar", new=conversar)
         tela = mock.Mock()
         chat.responder("oi", tela, (antiga, antiga))
@@ -426,29 +466,81 @@ class TestaInternet(unittest.TestCase):
 
     def test_pesquisa_sozinho_sem_contar_o_que_o_oraculo_respondeu(self):
         rede = self._busca([self.PAGINA])
-        perguntar = self._perguntas_ao_modelo(
-            SEM_TABELAS, json.dumps({"pesquisa": "cotação do euro"}), "Está R$ 6.")
+        a_llm_pede(self, [decisao.INTERNET], [])
+        perguntar = self._perguntas_ao_modelo(BUSCA, "Está R$ 6.")
         historico = ({"role": "user", "content": "e o dólar?"},
                      {"role": "assistant", "content": "telefone secreto do cliente"})
         resposta = chat.responder("e o euro?", historico=historico)
 
-        decisao = perguntar.call_args_list[1]
-        self.assertIn("e o dólar?", decisao.args[0])
-        self.assertNotIn("secreto", decisao.args[0] + str(decisao.kwargs))
+        montagem = perguntar.call_args_list[0]
+        self.assertIn("e o dólar?", montagem.args[0])
+        self.assertNotIn("secreto", montagem.args[0] + str(montagem.kwargs))
         self.assertEqual(json.loads(rede.call_args.args[0].data)["query"], "cotação do euro")
         self.assertIn("e o euro?", perguntar.call_args.args[1])
         self.assertIn("https://exemplo.com/dolar", resposta)
 
     def test_conversa_comum_nao_vai_para_a_internet(self):
         rede = self._busca([])
-        self._perguntas_ao_modelo(SEM_TABELAS, json.dumps({"pesquisa": ""}), "Tudo bem!")
+        a_llm_pede(self, [])
+        self._perguntas_ao_modelo("Tudo bem!")
         self.assertEqual(chat.responder("oi"), "Tudo bem!")
         rede.assert_not_called()
 
     def test_busca_que_falha_nao_derruba_a_conversa(self):
         self._trocar(urllib.request, "urlopen", side_effect=OSError("sem rede"))
-        self._perguntas_ao_modelo(SEM_TABELAS, json.dumps({"pesquisa": "x"}), "Sem internet.")
+        a_llm_pede(self, [decisao.INTERNET], [])
+        self._perguntas_ao_modelo(BUSCA, "Sem internet.")
         self.assertEqual(chat.responder("notícias?"), "Sem internet.")
+
+    def _banco_com_segredo(self):
+        self._trocar(banco, "listar_tabelas", return_value=["produtos"])
+        self._trocar(banco, "descrever_tabelas", return_value="produtos(id integer)")
+        self._trocar(banco, "consultar", return_value=(["total"], [("valor-secreto",)], False))
+
+    def test_usa_banco_e_internet_na_mesma_pergunta_sem_vazar_o_banco(self):
+        for decisoes in ([[decisao.BANCO, decisao.INTERNET]],
+                         [[decisao.BANCO], [decisao.INTERNET]],
+                         [[decisao.INTERNET], [decisao.BANCO]]):
+            with self.subTest(decisoes=decisoes):
+                rede = self._busca([self.PAGINA])
+                self._banco_com_segredo()
+                a_llm_pede(self, *decisoes)  # com as duas usadas, nao ha outra decisao
+                respostas = {"tabelas": TABELAS, "consultas": SQL, "pesquisa": BUSCA}
+                pedidos = []
+
+                def perguntar(instrucoes, pergunta, formato=None, **_):
+                    campo = next(iter(formato["properties"])) if formato else "resposta"
+                    pedidos.append((campo, instrucoes + pergunta))
+                    return respostas.get(campo, "Deu R$ 6.")
+
+                self._trocar(modelo, "perguntar", new=perguntar)
+                resposta = chat.responder("faturamento em euro?")
+
+                textos = dict(pedidos)
+                self.assertNotIn("valor-secreto", textos["pesquisa"])
+                self.assertNotIn("valor-secreto", str([c.args[0] if isinstance(c.args[0], str)
+                                                       else c.args[0].data
+                                                       for c in rede.call_args_list]))
+                self.assertIn("valor-secreto", textos["resposta"])
+                self.assertIn("R$ 5", textos["resposta"])
+                self.assertIn("https://exemplo.com/dolar", resposta)
+                self.assertIn("SELECT count(*)", resposta)
+
+    def test_decide_de_novo_vendo_o_que_o_banco_trouxe(self):
+        self._banco_com_segredo()
+        pedir = a_llm_pede(self, [decisao.BANCO], [])
+        self._perguntas_ao_modelo(TABELAS, SQL, "Pronto.")
+        chat.responder("quanto?")
+        self.assertEqual(list(pedir.call_args_list[0].args[2]), [decisao.BANCO, decisao.INTERNET])
+        self.assertEqual(list(pedir.call_args_list[1].args[2]), [decisao.INTERNET])
+        self.assertIn("valor-secreto", pedir.call_args_list[1].args[1])
+
+    def test_sem_nada_publico_para_buscar_nao_pesquisa(self):
+        rede = self._busca([self.PAGINA])
+        a_llm_pede(self, [decisao.INTERNET], [])
+        self._perguntas_ao_modelo(json.dumps({"pesquisa": ""}), "Não sei.")
+        self.assertEqual(chat.responder("telefone do cliente João?"), "Não sei.")
+        rede.assert_not_called()
 
     def test_moeda_vem_com_a_cotacao_ao_vivo(self):
         rede = self._busca([self.PAGINA])
@@ -477,6 +569,11 @@ class TestaMemoria(unittest.TestCase):
             troca.start()
             self.addCleanup(troca.stop)
         memoria.ARQUIVO_ALMA.write_text("# Alma\n- Sou o Oráculo.\n", encoding="utf-8")
+
+    def _sem_banco_da_empresa(self):
+        troca = mock.patch.object(banco, "listar_tabelas", return_value=["produtos"])
+        self.addCleanup(troca.stop)
+        troca.start()
 
     def ativas(self):
         return [item.texto for item in armazem.listar()]
@@ -554,7 +651,8 @@ class TestaMemoria(unittest.TestCase):
     def test_o_modelo_sabe_quem_fala_para_nao_procurar_a_pessoa_no_banco(self):
         esperado = "e-mail eu@exemplo.com, nome de exibição Luiz"
         self.assertIn(esperado, memoria.contexto())
-        with modelo_de_mentira(json.dumps({"tabelas": []})) as perguntar:
+        self._sem_banco_da_empresa()
+        with modelo_de_mentira(SEM_TABELAS) as perguntar:
             chat.escolher_tabelas("qual é o meu e-mail?")
         self.assertIn(esperado, perguntar.call_args.args[0])
         self.assertNotIn("tópicos", memoria.lembrancas_em_texto())
@@ -594,6 +692,7 @@ class TestaMemoria(unittest.TestCase):
         with modelo_de_mentira("Oi!") as perguntar:
             chat.conversar("oi", None)
         self.assertEqual(perguntar.call_args.kwargs["temperatura"], chat.TEMPERATURA_DA_CONVERSA)
+        self._sem_banco_da_empresa()
         with modelo_de_mentira(SEM_TABELAS) as perguntar:
             chat.escolher_tabelas("oi")
         self.assertNotIn("temperatura", perguntar.call_args.kwargs)
@@ -715,6 +814,46 @@ class TestaModelo(unittest.TestCase):
         with mock.patch("urllib.request.urlopen", return_value=ollama):
             resposta = modelo.perguntar("instruções", "?", ao_receber=pedacos.append)
         self.assertEqual((pedacos, resposta), (["São ", "5."], "São 5."))
+
+    def _escolher(self, mensagens, ferramentas=True):
+        """Devolve (o que foi pedido, o pedido enviado ao Ollama, linhas que sobraram)."""
+        ollama = io.BytesIO("\n".join(json.dumps({"message": m}) for m in mensagens).encode())
+        with mock.patch.object(modelo, "_aceita_ferramentas", return_value=ferramentas), \
+                mock.patch("urllib.request.urlopen", return_value=ollama) as rede:
+            ollama.close = lambda: None  # para conferir o que ficou sem ler
+            pedidas = modelo.escolher_ferramentas("i", "?", decisao.FERRAMENTAS)
+        return pedidas, json.loads(rede.call_args.args[0].data), ollama.read()
+
+    def test_o_modelo_pede_ferramentas(self):
+        chamadas = [{"function": {"name": nome, "arguments": {}}} for nome in decisao.FERRAMENTAS]
+        pedidas, pedido, _ = self._escolher([
+            {"content": "Vou olhar."}, {"content": "", "tool_calls": chamadas[:1]},
+            {"content": "", "tool_calls": chamadas[1:]}])
+        self.assertEqual(pedidas, [decisao.BANCO, decisao.INTERNET])
+        self.assertEqual([f["function"]["name"] for f in pedido["tools"]], pedidas)
+
+    def test_para_cedo_quando_o_modelo_comeca_a_responder(self):
+        pedidas, _, sobra = self._escolher([{"content": "palavra " * 5}] * 50)
+        self.assertEqual(pedidas, [])
+        self.assertTrue(sobra)
+
+    def test_modelo_sem_ferramentas_escolhe_por_json(self):
+        escolha = json.dumps({"ferramentas": [decisao.INTERNET]})
+        pedidas, pedido, _ = self._escolher([{"content": escolha}], ferramentas=False)
+        self.assertEqual(pedidas, [decisao.INTERNET])
+        self.assertNotIn("tools", pedido)
+        self.assertIn(decisao.FERRAMENTAS[decisao.BANCO], pedido["messages"][0]["content"])
+
+    def test_a_ficha_diz_se_o_modelo_aceita_ferramentas(self):
+        for capacidades, esperado in ((["completion", "tools"], True), (["completion"], False)):
+            ficha = io.BytesIO(json.dumps({"capabilities": capacidades}).encode())
+            with mock.patch("urllib.request.urlopen", return_value=ficha):
+                self.assertEqual(modelo._aceita_ferramentas(str(capacidades)), esperado)
+
+    def test_ignora_ferramenta_inventada_ou_repetida(self):
+        usar_armazem_de_mentira(self)
+        a_llm_pede(self, ["apagar_tudo", decisao.BANCO, decisao.BANCO])
+        self.assertEqual(decisao.decidir("?", [decisao.BANCO]), [decisao.BANCO])
 
     def test_esquece_o_historico_antigo_quando_nao_cabe(self):
         longo = {"role": "user", "content": "x" * modelo.CONTEXTO * 2}

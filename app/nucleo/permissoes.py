@@ -1,11 +1,12 @@
 """O que cada pessoa pode mandar o Oraculo fazer, alem de consultar.
 
-Os papeis ficam no banco "oraculo" e so sao concedidos no proprio PC (usuarios.bat
-permitir). O chat so tem permissao de LER essa tabela: nem o modelo nem uma frase
-digitada conseguem promover alguem. Vale com qualquer modelo.
+Os papeis ficam no banco "oraculo". O administrador (superusuario) so nasce no proprio PC e com o
+codigo (usuarios.bat superusuario); a conta Empresa, por convite feito no PC. O chat so
+tem permissao de LER essa tabela: nem o modelo nem uma frase digitada promovem alguem.
 
-Dados da empresa ninguem muda nem apaga. No banco do Oraculo, so o administrador apaga, e so
-uma conta inteira (contas.apagar, pela funcao apagar_conta do banco); o resto, nunca.
+Dados da empresa ninguem muda nem apaga. No banco do Oraculo, so se apaga
+uma conta inteira (contas.apagar, por funcoes do banco): o administrador, qualquer uma; a conta
+Empresa, as dos funcionarios dela. O resto, nunca.
 Ferramenta nova: crie a Ferramenta, ponha em FERRAMENTAS e confira "pode" antes de usar.
 """
 
@@ -26,8 +27,13 @@ MUDAR_USUARIOS = Ferramenta(
 EDITAR_IA = Ferramenta(
     "ver e mudar a alma e a memória de qualquer usuário, pela página da tela", na_web=True
 )
-FERRAMENTAS = (MUDAR_USUARIOS, EDITAR_IA)
-PAPEIS = {"administrador": FERRAMENTAS}  # o administrador ganha tambem as futuras
+GERIR_EMPRESA = Ferramenta(
+    "cuidar das contas dos funcionários da própria empresa (criar, mudar nome, e-mail e senha, desativar, apagar, definir o que cada pessoa vê), "
+    "pela página Empresa", na_web=True
+)
+FERRAMENTAS = (MUDAR_USUARIOS, EDITAR_IA, GERIR_EMPRESA)
+ADMINISTRADOR, EMPRESA = "administrador", "empresa"
+PAPEIS = {ADMINISTRADOR: FERRAMENTAS, EMPRESA: (GERIR_EMPRESA,)}  # o administrador ganha as futuras
 
 
 def liberadas():
@@ -49,5 +55,5 @@ def descricao():
     base = "Esta pessoa consulta os dados da empresa (só leitura) e muda a própria conta."
     if not ferramentas:
         return base
-    return (f"{base} Como administradora, também pode: "
+    return (f"{base} Também pode: "
             f"{'; '.join(ferramenta.descricao for ferramenta in ferramentas)}.")

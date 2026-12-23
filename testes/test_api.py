@@ -16,8 +16,10 @@ import uvicorn
 from app import config
 from app.api import aplicacao, protecao, sessoes, transmissao
 from app.api.rotas import conversa
-from app.nucleo import administracao, armazem, banco, chat, internet, memoria, modelo, usuarios
-from testes.test_fluxo import ArmazemDeMentira
+from app.nucleo import (
+    administracao, armazem, banco, chat, decisao, internet, memoria, modelo, usuarios,
+)
+from testes.test_fluxo import ArmazemDeMentira, usar_empresa_de_mentira
 
 SENHA = "senha-de-teste"
 
@@ -26,6 +28,7 @@ class TestaApi(unittest.TestCase):
     def setUp(self):
         self.senhas = {"ana@exemplo.com": usuarios.hash_da_senha(SENHA)}
         self.apelidos = {"ana@exemplo.com": "Ana"}
+        usar_empresa_de_mentira(self)
         self.donos = []  # de quem era a memoria em cada consulta a ela
         pasta = tempfile.TemporaryDirectory()
         self.addCleanup(pasta.cleanup)
@@ -40,6 +43,7 @@ class TestaApi(unittest.TestCase):
         self._trocar(memoria, "PASTA_DAS_VERSOES", new=Path(pasta.name, "antigas"))
         self._trocar(usuarios, "hash_guardado", new=self.senhas.get)
         self._trocar(usuarios, "apelido", new=self.apelidos.get)
+        self._trocar(usuarios, "senha_provisoria", return_value=None)
         self._trocar(sessoes, "ESPERA_APOS_SENHA_ERRADA", new=0)
         self._trocar(sessoes, "SESSOES", new={})
         self._trocar(sessoes, "SENHAS_ERRADAS", new={})
@@ -50,6 +54,7 @@ class TestaApi(unittest.TestCase):
         self._trocar(banco, "descrever_tabelas", return_value="produtos(id integer)")
         self._trocar(banco, "consultar", return_value=(["n"], [(5,)], False))
         self.perguntar = self._trocar(modelo, "perguntar", new=self._modelo)
+        self._trocar(modelo, "escolher_ferramentas", return_value=[decisao.BANCO])
         self._trocar(internet, "configurada", return_value=False)  # sem busca de verdade
         self._trocar(armazem, "papeis", return_value=[])
         self._trocar(armazem, "conta", return_value=("ana@exemplo.com", "Ana"))
@@ -182,13 +187,13 @@ class TestaApi(unittest.TestCase):
     def test_chama_a_pessoa_pelo_apelido(self):
         _, _, texto = self.pedir("/api/entrar", {"nome": "ana@exemplo.com", "senha": SENHA})
         self.assertEqual(json.loads(texto), {"usuario": "ana@exemplo.com", "nome": "Ana", "saudacao": sessoes.SAUDACAO.format(", Ana"),
-                                             "administrador": False})
+                                             "administrador": False, "gestor": False, "senha_provisoria": None})
 
     def test_sem_apelido_mostra_o_e_mail_e_cumprimenta_sem_nome(self):
         self.apelidos.clear()
         _, _, texto = self.pedir("/api/entrar", {"nome": "ana@exemplo.com", "senha": SENHA})
         self.assertEqual(json.loads(texto), {"usuario": "ana@exemplo.com", "nome": "ana@exemplo.com", "saudacao": sessoes.SAUDACAO.format(""),
-                                             "administrador": False})
+                                             "administrador": False, "gestor": False, "senha_provisoria": None})
 
     def test_administrador_usa_o_comando_na_web_sem_chamar_o_modelo(self):
         redefinidas = []
@@ -249,7 +254,7 @@ class TestaApi(unittest.TestCase):
         self.assertEqual((status, dados["usuario"], dados["pode_alterar"], len(dados["pessoas"])),
                          (200, "bia@exemplo.com", True, 2))
         _, dados = self.ia("/texto", {"nome": "alma", "texto": "Seja breve."}, cookie)
-        self.assertEqual(dados["alma"], "Seja breve.")  # vale para todas as pessoas
+        self.assertEqual(dados["alma"], "Seja breve.")  # vale para todos da empresa
         _, dados = self.ia("/memoria", {"usuario": "bia@exemplo.com", "acao": "incluir",
                                         "tipo": "fato", "texto": "Gosta de café"}, cookie)
         self.assertEqual(dados["mudancas"], ["guardei: Gosta de café"])
@@ -376,13 +381,14 @@ class TestaApi(unittest.TestCase):
         self.assertIn("samesite=strict", cookie.lower())
 
     def test_responde_aos_eventos_com_a_memoria_de_quem_entrou(self):
+        self._trocar(armazem, "_conta_do_windows", return_value="luiz-do-windows")
         status, _, texto = self.pedir("/api/perguntar", {"pergunta": "quantos?"}, self.cookie())
         eventos = [json.loads(linha) for linha in texto.splitlines()]
         tipos = [evento["tipo"] for evento in eventos if evento["tipo"] != "etapa"]
         self.assertEqual(status, 200)
         self.assertEqual(tipos, ["sql", "texto", "texto", "fim", "memoria"])
         self.assertEqual(set(self.donos), {"ana@exemplo.com"})
-        self.assertNotEqual(armazem.dono(), "ana")  # o terminal continua com a dele
+        self.assertEqual(armazem.dono(), "luiz-do-windows")  # o terminal continua com a dele
 
     def test_trocar_a_senha_ou_sair_encerra_a_sessao(self):
         cookie = self.cookie()

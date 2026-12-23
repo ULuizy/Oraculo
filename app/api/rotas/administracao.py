@@ -38,9 +38,8 @@ def mudar_conta(corpo: MudancaDeConta, sessao: SessaoDoAdministrador):
     alvo = usuarios.nome_padrao(corpo.usuario)
     with armazem.como(sessao.usuario):
         mudanca = contas.mudar(alvo, corpo.campo, corpo.valor)
-    if alvo == sessao.usuario:  # a propria conta: esta sessao acompanha a mudanca
-        sessao.usuario = mudanca.conta
-        sessao.apelido = mudanca.valor if corpo.campo == "nome" else sessao.apelido
+    if alvo == sessao.usuario:
+        sessao.acompanhar(corpo.campo, mudanca)
     ficha = _ficha(mudanca.conta)
     if corpo.campo == "senha":  # a senha gerada vai so nesta resposta: nao fica em lugar nenhum
         ficha["senha_nova"] = mudanca.valor

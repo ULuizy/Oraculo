@@ -44,3 +44,24 @@ class MudancaDeConta(Conta):
 
 class ContaParaApagar(Conta):
     confirmacao: str = ""
+
+
+class Chave(Conta):
+    """Ligar ou desligar algo de uma conta (ter o papel Empresa, estar ativa)."""
+
+    ligar: bool
+
+
+class FiltroDaPessoa(BaseModel):
+    nome: str
+    valores: list[str] = []
+    regras: dict[str, str | None]  # {tabela ou "*": coluna}; coluna vazia: a tabela fica livre do filtro
+
+
+class Alcance(BaseModel):
+    filtros: list[FiltroDaPessoa]
+
+
+class MudancaDeAcesso(Conta):
+    ve_tudo: bool
+    filtros: list[FiltroDaPessoa] = []

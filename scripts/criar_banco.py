@@ -25,6 +25,7 @@ CREATE TABLE vendas (
     quantidade integer NOT NULL,
     data       date    NOT NULL
 );
+CREATE INDEX vendas_do_produto ON vendas (produto_id);
 """
 
 PRODUTOS = [

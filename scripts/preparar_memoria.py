@@ -1,4 +1,4 @@
-"""Cria o banco "oraculo": o que o assistente aprende e quem entra pela web.
+"""Cria o banco "oraculo": empresas, contas, o que o assistente aprende e os filtros.
 
 Precisa do cluster criado pelo preparar_banco. Pode rodar de novo: nada e apagado
 (a unica forma de apagar e a funcao apagar_conta, que o administrador usa pela tela).
@@ -7,7 +7,8 @@ Para rodar:  .venv\\Scripts\\python -m scripts.preparar_memoria
 
 from psycopg import sql
 
-from app.nucleo import armazem, servicos
+from app import config
+from app.nucleo import armazem, banco, servicos
 from scripts import preparar_banco as preparo
 
 ESTRUTURA = """
@@ -32,6 +33,56 @@ ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS apelido text;
 ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS usuario_windows text;
 CREATE UNIQUE INDEX IF NOT EXISTS usuarios_do_windows
     ON usuarios (lower(usuario_windows)) WHERE usuario_windows IS NOT NULL;
+-- cada pessoa e de uma empresa; a senha do banco dela fica no .env (aqui, so o nome da variavel)
+CREATE TABLE IF NOT EXISTS empresas (
+    id               bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    nome             text NOT NULL UNIQUE,
+    host             text NOT NULL,
+    porta            integer NOT NULL,
+    banco            text NOT NULL,
+    usuario_do_banco text NOT NULL,
+    senha_env        text NOT NULL,
+    filtro_valores   text[], -- quando varias empresas moram no mesmo banco
+    criada_em        timestamptz NOT NULL DEFAULT now(),
+    desativada_em    timestamptz
+);
+-- a empresa nasce com a conta dela; o banco de dados pode ser conectado depois (empresas.bat conectar)
+ALTER TABLE empresas ALTER COLUMN host DROP NOT NULL, ALTER COLUMN porta DROP NOT NULL,
+    ALTER COLUMN banco DROP NOT NULL, ALTER COLUMN usuario_do_banco DROP NOT NULL,
+    ALTER COLUMN senha_env DROP NOT NULL;
+-- ve_tudo: todos os dados da empresa; senao, so o que os filtros da pessoa deixarem (ou nada)
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS empresa_id bigint REFERENCES empresas (id);
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS ve_tudo boolean NOT NULL DEFAULT false;
+-- gerada pelo gestor: so serve para a pessoa entrar e criar a dela
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS senha_provisoria boolean NOT NULL DEFAULT false;
+-- para a pessoa saber quem gerou a senha dela
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS senha_gerada_por text;
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS senha_gerada_em timestamptz;
+-- em qual coluna de cada tabela o filtro fixo de uma empresa se aplica (tabela '*' = todas)
+CREATE TABLE IF NOT EXISTS regras_de_filtro (
+    id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    empresa_id  bigint NOT NULL REFERENCES empresas (id),
+    da_empresa  boolean NOT NULL DEFAULT false, -- o filtro fixo de filtro_valores
+    nome        text NOT NULL,
+    tabela      text NOT NULL,
+    coluna      text,
+    criada_em   timestamptz NOT NULL DEFAULT now(),
+    removida_em timestamptz
+);
+CREATE UNIQUE INDEX IF NOT EXISTS regras_ativas
+    ON regras_de_filtro (empresa_id, da_empresa, nome, tabela) WHERE removida_em IS NULL;
+CREATE TABLE IF NOT EXISTS filtros_da_pessoa (
+    id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    usuario     text NOT NULL,
+    nome        text NOT NULL,
+    valores     text[] NOT NULL,
+    criado_em   timestamptz NOT NULL DEFAULT now(),
+    removido_em timestamptz
+);
+-- {tabela ou '*': coluna, ou null = tabela livre}. Sem regra nenhuma, o filtro bloqueia tudo
+ALTER TABLE filtros_da_pessoa ADD COLUMN IF NOT EXISTS regras jsonb NOT NULL DEFAULT '{}';
+CREATE UNIQUE INDEX IF NOT EXISTS filtros_ativos
+    ON filtros_da_pessoa (usuario, nome) WHERE removido_em IS NULL;
 -- troca o e-mail de uma conta junto com a memoria e os papeis dela, tudo ou nada; roda com
 -- o poder do dono (postgres) porque o app nao pode mexer nessas colunas. Nao apaga nada.
 CREATE OR REPLACE FUNCTION trocar_email(antigo text, novo text) RETURNS void
@@ -44,6 +95,8 @@ BEGIN
     UPDATE lembrancas SET usuario = novo WHERE lower(usuario) = antigo;
     UPDATE papeis SET usuario = novo WHERE lower(usuario) = antigo;
     UPDATE convites SET usado_por = novo WHERE usado_por = antigo;
+    UPDATE filtros_da_pessoa SET usuario = novo WHERE usuario = antigo;
+    UPDATE usuarios SET senha_gerada_por = novo WHERE senha_gerada_por = antigo;
 END $$;
 REVOKE ALL ON FUNCTION trocar_email(text, text) FROM PUBLIC;
 CREATE TABLE IF NOT EXISTS convites (
@@ -52,6 +105,17 @@ CREATE TABLE IF NOT EXISTS convites (
     usado_por   text,
     usado_em    timestamptz
 );
+ALTER TABLE convites ADD COLUMN IF NOT EXISTS empresa_id bigint REFERENCES empresas (id);
+-- true: cria a conta Empresa (so o PC faz esse convite); false: a de um funcionario
+ALTER TABLE convites ADD COLUMN IF NOT EXISTS para_empresa boolean NOT NULL DEFAULT false;
+-- quem tem o codigo cria superusuarios, so pelo PC. O app nao le esta tabela; aqui, so o hash
+CREATE TABLE IF NOT EXISTS codigo_do_superusuario (
+    id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    codigo_hash text NOT NULL,
+    criado_em   timestamptz NOT NULL DEFAULT now(),
+    trocado_em  timestamptz
+);
+CREATE UNIQUE INDEX IF NOT EXISTS um_codigo_so ON codigo_do_superusuario ((true)) WHERE trocado_em IS NULL;
 CREATE TABLE IF NOT EXISTS papeis (
     id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     usuario      text NOT NULL,
@@ -59,6 +123,33 @@ CREATE TABLE IF NOT EXISTS papeis (
     concedido_em timestamptz NOT NULL DEFAULT now(),
     revogado_em  timestamptz
 );
+-- toda conta nova passa por aqui: a de uma empresa ve tudo dela; a de um funcionario, nada ainda
+CREATE OR REPLACE FUNCTION criar_conta(novo text, novo_hash text, dela bigint, e_empresa boolean) RETURNS void
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+BEGIN
+    -- quem tem memoria ou papel (o terminal, por exemplo) nao pode ser imitado
+    IF EXISTS (SELECT 1 FROM lembrancas WHERE lower(usuario) = novo)
+       OR EXISTS (SELECT 1 FROM papeis WHERE lower(usuario) = novo) THEN
+        RAISE EXCEPTION 'nome com dono' USING ERRCODE = 'unique_violation';
+    END IF;
+    INSERT INTO usuarios (nome, senha_hash, empresa_id, ve_tudo) VALUES (novo, novo_hash, dela, e_empresa);
+    IF e_empresa THEN
+        INSERT INTO papeis (usuario, papel) VALUES (novo, 'empresa');
+    END IF;
+END $$;
+CREATE OR REPLACE FUNCTION cadastrar_com_convite(codigo text, novo text, novo_hash text) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE convite convites;
+BEGIN
+    UPDATE convites SET usado_por = novo, usado_em = now()
+    WHERE codigo_hash = codigo AND usado_em IS NULL AND expira_em > now()
+    AND empresa_id IN (SELECT id FROM empresas WHERE desativada_em IS NULL) RETURNING * INTO convite;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Convite inválido, já usado ou vencido. Peça outro.';
+    END IF;
+    PERFORM criar_conta(novo, novo_hash, convite.empresa_id, convite.para_empresa);
+END $$;
+REVOKE ALL ON FUNCTION criar_conta(text, text, bigint, boolean), cadastrar_com_convite(text, text, text) FROM PUBLIC;
 -- apaga UMA conta inteira, a pedido do administrador (pedido do usuario em 21/12/2026). O app
 -- nao tem DELETE nas tabelas: so pode chamar esta funcao, que roda com o poder do dono.
 -- Quem pode (administrador, nunca a propria conta nem quem tem papel) e conferido no app.
@@ -71,22 +162,160 @@ BEGIN
     END IF;
     DELETE FROM lembrancas WHERE lower(usuario) = alvo;
     DELETE FROM papeis WHERE lower(usuario) = alvo;
+    DELETE FROM filtros_da_pessoa WHERE usuario = alvo;
     UPDATE convites SET usado_por = NULL WHERE usado_por = alvo;
 END $$;
 REVOKE ALL ON FUNCTION apagar_conta(text) FROM PUBLIC;
+-- O QUE A CONTA EMPRESA FAZ (o "gestor", no codigo). O app nao pode escrever nessas tabelas: so chama as funcoes abaixo, e cada
+-- uma confere aqui dentro que "quem" manda na empresa e que o "alvo" e dela.
+CREATE OR REPLACE FUNCTION empresa_do_gestor(quem text) RETURNS bigint
+LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $$
+DECLARE da_pessoa bigint;
+BEGIN
+    SELECT u.empresa_id INTO da_pessoa FROM usuarios u JOIN empresas e ON e.id = u.empresa_id
+    WHERE u.nome = quem AND u.desativado_em IS NULL AND e.desativada_em IS NULL AND EXISTS (
+        SELECT 1 FROM papeis p WHERE lower(p.usuario) = quem AND p.revogado_em IS NULL
+        AND p.papel IN ('empresa', 'administrador'));
+    IF da_pessoa IS NULL THEN
+        RAISE EXCEPTION 'Só a conta Empresa faz isso.';
+    END IF;
+    RETURN da_pessoa;
+END $$;
+CREATE OR REPLACE FUNCTION conferir_subconta(quem text, alvo text) RETURNS void
+LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $$
+BEGIN
+    -- a mesma frase para conta de outra empresa e para conta que nao existe: nao conta qual das duas
+    IF NOT EXISTS (SELECT 1 FROM usuarios WHERE nome = alvo AND empresa_id = empresa_do_gestor(quem)) THEN
+        RAISE EXCEPTION 'Não existe essa conta na sua empresa.';
+    END IF;
+    IF alvo <> quem AND EXISTS (SELECT 1 FROM papeis WHERE lower(usuario) = alvo
+                                AND papel = 'administrador' AND revogado_em IS NULL) THEN
+        RAISE EXCEPTION 'A conta do administrador do Oráculo não é gerida pela empresa.';
+    END IF;
+END $$;
+-- para senha e exclusao: so funcionario. Quem tem papel perde o papel antes, em outro passo
+CREATE OR REPLACE FUNCTION conferir_funcionario(quem text, alvo text) RETURNS void
+LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $$
+BEGIN
+    PERFORM conferir_subconta(quem, alvo);
+    IF alvo = quem THEN
+        RAISE EXCEPTION 'Isto não vale para a sua própria conta.';
+    END IF;
+    IF EXISTS (SELECT 1 FROM papeis WHERE lower(usuario) = alvo AND revogado_em IS NULL) THEN
+        RAISE EXCEPTION 'Esta conta também é Empresa. Tire esse papel dela antes.';
+    END IF;
+END $$;
+CREATE OR REPLACE FUNCTION gerar_senha(quem text, alvo text, novo_hash text) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+BEGIN
+    PERFORM conferir_funcionario(quem, alvo);
+    UPDATE usuarios SET senha_hash = novo_hash, senha_provisoria = true, senha_gerada_por = quem, senha_gerada_em = now()
+    WHERE nome = alvo AND desativado_em IS NULL;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Reative a conta antes de gerar uma senha.';
+    END IF;
+END $$;
+CREATE OR REPLACE FUNCTION apagar_subconta(quem text, alvo text) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+BEGIN
+    PERFORM conferir_funcionario(quem, alvo);
+    PERFORM apagar_conta(alvo);
+END $$;
+CREATE OR REPLACE FUNCTION criar_subconta(quem text, novo text, novo_hash text) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+BEGIN
+    PERFORM criar_conta(novo, novo_hash, empresa_do_gestor(quem), false);
+    PERFORM gerar_senha(quem, novo, novo_hash);
+END $$;
+CREATE OR REPLACE FUNCTION criar_convite(quem text, codigo text, dias integer) RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+    INSERT INTO convites (codigo_hash, expira_em, empresa_id)
+    VALUES (codigo, now() + make_interval(days => least(dias, 30)), empresa_do_gestor(quem));
+$$;
+CREATE OR REPLACE FUNCTION mudar_gestor(quem text, alvo text, ligar boolean) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+BEGIN
+    PERFORM conferir_subconta(quem, alvo);
+    IF alvo = quem THEN
+        RAISE EXCEPTION 'Ninguém muda o próprio papel.';
+    END IF;
+    UPDATE papeis SET revogado_em = now()
+    WHERE lower(usuario) = alvo AND papel = 'empresa' AND revogado_em IS NULL;
+    IF ligar THEN -- o papel e fixo: por aqui ninguem vira administrador do Oraculo
+        INSERT INTO papeis (usuario, papel) VALUES (alvo, 'empresa');
+    END IF;
+END $$;
+CREATE OR REPLACE FUNCTION ativar_conta(quem text, alvo text, ligar boolean) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+BEGIN
+    PERFORM conferir_subconta(quem, alvo);
+    IF alvo = quem THEN
+        RAISE EXCEPTION 'Você não pode desativar a sua própria conta.';
+    END IF;
+    UPDATE usuarios SET desativado_em = CASE WHEN ligar THEN NULL ELSE coalesce(desativado_em, now()) END
+    WHERE nome = alvo;
+END $$;
+-- troca, de uma vez, tudo o que a pessoa ve: {"vendedor": {"valores": ["12"], "regras": {"*": "vendedor_id"}}}
+CREATE OR REPLACE FUNCTION mudar_acesso(quem text, alvo text, tudo boolean, filtros jsonb) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+BEGIN
+    PERFORM conferir_subconta(quem, alvo);
+    UPDATE usuarios SET ve_tudo = tudo WHERE nome = alvo;
+    UPDATE filtros_da_pessoa SET removido_em = now() WHERE usuario = alvo AND removido_em IS NULL;
+    INSERT INTO filtros_da_pessoa (usuario, nome, valores, regras)
+    SELECT alvo, f.key, ARRAY(SELECT jsonb_array_elements_text(f.value -> 'valores')), f.value -> 'regras' FROM jsonb_each(filtros) f
+    WHERE NOT tudo;
+END $$;
+REVOKE ALL ON FUNCTION empresa_do_gestor(text), conferir_subconta(text, text),
+    conferir_funcionario(text, text), gerar_senha(text, text, text), apagar_subconta(text, text),
+    criar_subconta(text, text, text),
+    criar_convite(text, text, integer), mudar_gestor(text, text, boolean),
+    ativar_conta(text, text, boolean), mudar_acesso(text, text, boolean, jsonb) FROM PUBLIC;
+"""
+# regra do projeto: toda tabela nasce com indice para cada ligacao (REFERENCES) e para cada coluna usada
+# em busca. Chave primaria e UNIQUE ja criam o seu. test_seguranca confere
+INDICES = """
+CREATE INDEX IF NOT EXISTS lembrancas_da_conta ON lembrancas (usuario, id); -- com as esquecidas
+CREATE INDEX IF NOT EXISTS lembrancas_por_nome ON lembrancas (lower(usuario));
+CREATE INDEX IF NOT EXISTS papeis_da_conta ON papeis (lower(usuario), id);
+CREATE INDEX IF NOT EXISTS usuarios_da_empresa ON usuarios (empresa_id, nome);
+CREATE INDEX IF NOT EXISTS usuarios_por_quem_gerou_a_senha ON usuarios (senha_gerada_por)
+    WHERE senha_gerada_por IS NOT NULL;
+CREATE INDEX IF NOT EXISTS empresas_por_nome ON empresas (lower(nome));
+CREATE INDEX IF NOT EXISTS convites_da_empresa ON convites (empresa_id, expira_em);
+CREATE INDEX IF NOT EXISTS convites_por_validade ON convites (expira_em);
+CREATE INDEX IF NOT EXISTS convites_de_quem_usou ON convites (usado_por) WHERE usado_por IS NOT NULL;
+CREATE INDEX IF NOT EXISTS filtros_da_conta ON filtros_da_pessoa (usuario);
+CREATE INDEX IF NOT EXISTS regras_da_empresa ON regras_de_filtro (empresa_id, nome);
+"""
+# as contas que ja existiam entram na primeira empresa e continuam vendo tudo, como antes
+PRIMEIRA_EMPRESA = """
+INSERT INTO empresas (nome, host, porta, banco, usuario_do_banco, senha_env)
+SELECT 'Minha empresa', %s, %s, %s, %s, 'PG_SENHA_LEITURA' WHERE NOT EXISTS (SELECT 1 FROM empresas)"""
+MIGRACAO = """
+UPDATE usuarios SET empresa_id = 1, ve_tudo = true WHERE empresa_id IS NULL;
+UPDATE convites SET empresa_id = 1 WHERE empresa_id IS NULL;
+UPDATE papeis SET papel = 'empresa' WHERE papel = 'gestor'; -- o nome antigo (pedido do usuario, 23/12/2026)
 """
 # sem DELETE, e so a data de esquecimento pode mudar: o historico fica garantido
-# usuarios: o app cadastra, troca a senha e o apelido; so renomeia pela funcao trocar_email
-# (e nunca remove nem reativa)
-# convites: o app so marca como usado; quem cria e o administrador (scripts.usuarios)
-# papeis: o app so le, para ninguem se promover pelo chat
+# usuarios: o app troca a senha e o apelido; so cria conta e renomeia por funcoes, que conferem o
+# convite ou a empresa (e nunca remove nem reativa)
+# convites: o app so le; usar e criar, so pelas funcoes. O convite de conta Empresa so nasce no PC
+# papeis: o app so le, para ninguem se promover pelo chat; o que o gestor pode fazer passa pelas
+# funcoes, que conferem a empresa dele
 PERMISSOES = (
     "GRANT SELECT, INSERT, UPDATE (esquecida_em) ON lembrancas TO {0}; "
-    "GRANT SELECT, INSERT, UPDATE (senha_hash, apelido) ON usuarios TO {0}; "
-    "GRANT SELECT, UPDATE (usado_por, usado_em) ON convites TO {0}; "
+    "REVOKE INSERT ON usuarios FROM {0}; REVOKE ALL ON convites FROM {0}; "
+    "GRANT SELECT, UPDATE (senha_hash, apelido, senha_provisoria) ON usuarios TO {0}; "
+    "GRANT SELECT ON convites TO {0}; "
     "GRANT SELECT ON papeis TO {0}; "
     "GRANT EXECUTE ON FUNCTION trocar_email(text, text) TO {0}; "
-    "GRANT EXECUTE ON FUNCTION apagar_conta(text) TO {0}"
+    "GRANT EXECUTE ON FUNCTION apagar_conta(text) TO {0}; "
+    "GRANT SELECT ON empresas, regras_de_filtro, filtros_da_pessoa TO {0}; "
+    "GRANT EXECUTE ON FUNCTION criar_convite(text, text, integer), mudar_gestor(text, text, boolean), "
+    "gerar_senha(text, text, text), apagar_subconta(text, text), criar_subconta(text, text, text), "
+    "cadastrar_com_convite(text, text, text), "
+    "ativar_conta(text, text, boolean), mudar_acesso(text, text, boolean, jsonb) TO {0}"
 )
 
 
@@ -98,6 +327,10 @@ def main(nome=armazem.NOME_BANCO):
     preparo.criar_usuario(armazem.USUARIO, armazem.SENHA)
     with preparo.conectar_admin(nome) as conexao:
         conexao.execute(ESTRUTURA)
+        conexao.execute(INDICES)
+        conexao.execute(PRIMEIRA_EMPRESA, (config.ESTE_PC, config.PG_PORTA, banco.NOME_BANCO,
+                                           config.USUARIO_LEITURA))
+        conexao.execute(MIGRACAO)
         conexao.execute(sql.SQL(PERMISSOES).format(sql.Identifier(armazem.USUARIO)))
     print(f'Memória pronta no banco "{nome}".')
 

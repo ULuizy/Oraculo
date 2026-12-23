@@ -4,23 +4,24 @@
     /usuario EMAIL email NOVO@EMAIL    a memoria e as permissoes vao junto
     /usuario EMAIL senha               gera uma senha nova e mostra UMA vez
 
-Regras: cada pessoa muda a propria conta (pode escrever "eu" no lugar do e-mail); so o
-administrador muda a de outra pessoa. A propria senha so se troca pelo botao Senha da tela,
+Regras: cada pessoa muda a propria conta (pode escrever "eu" no lugar do e-mail); o administrador
+muda a de qualquer um; a conta Empresa, a dos funcionarios dela (a senha que ela gera e provisoria). A propria senha so se troca pelo botao Senha da tela,
 que pede a senha atual. O comando nao passa pelo modelo: a senha nova nunca vai para ele.
-Apagar uma conta, so o administrador e so pela tela de administracao (contas.apagar).
+Apagar uma conta, so pela tela (contas.apagar): o administrador, qualquer uma; o gestor, as dos
+funcionarios dele.
 """
 
 import secrets
 from typing import NamedTuple
 
-from app.nucleo import armazem, banco, permissoes, usuarios
+from app.nucleo import armazem, banco, empresas, gestao, permissoes, usuarios
 
 COMANDO = "/usuario"
 AJUDA = ("Use: /usuario EMAIL nome NOVO NOME  |  /usuario EMAIL email NOVO@EMAIL  |  "
          "/usuario EMAIL senha\nNo lugar do e-mail, \"eu\" é a sua conta. "
-         "Só o administrador muda a conta de outra pessoa.")
+         "Só o administrador, ou a conta Empresa dela, muda a conta de outra pessoa.")
 SENHA_PROPRIA = "A sua senha você troca no botão Senha da tela, que pede a senha atual."
-SO_O_ADMINISTRADOR = "Só o administrador muda os dados de outra pessoa."
+SO_O_ADMINISTRADOR = "Só o administrador, ou a conta Empresa dela, muda os dados de outra pessoa."
 CONFIRME_O_EMAIL = "Para apagar, digite o e-mail da conta exatamente como ele é."
 NAO_APAGA_A_PROPRIA = "A sua própria conta não pode ser apagada."
 TEM_PAPEL = ("Esta conta tem papel ({}). Tire no PC antes (usuarios.bat revogar PAPEL EMAIL): "
@@ -67,7 +68,7 @@ def mudar(alvo, campo, valor=""):
     Levanta ContaRecusada com o motivo, dito para a pessoa.
     """
     eu = usuarios.nome_padrao(armazem.dono())
-    if alvo != eu and not permissoes.pode(permissoes.MUDAR_USUARIOS):
+    if alvo != eu and not permissoes.pode(permissoes.MUDAR_USUARIOS) and not _e_gestor_de(alvo):
         raise usuarios.ContaRecusada(SO_O_ADMINISTRADOR)
     if campo == "nome":
         return Mudanca(alvo, usuarios.mudar_apelido(alvo, valor))
@@ -78,20 +79,29 @@ def mudar(alvo, campo, valor=""):
     if campo == "senha":
         if alvo == eu:
             raise usuarios.ContaRecusada(SENHA_PROPRIA)
+        if not permissoes.pode(permissoes.MUDAR_USUARIOS):
+            return Mudanca(alvo, gestao.gerar_senha(alvo))
         nova = secrets.token_urlsafe(12)
         usuarios.redefinir_senha(alvo, nova)
         return Mudanca(alvo, nova)
     raise usuarios.ContaRecusada(f"Dá para mudar só: {', '.join(CAMPOS)}.")
 
 
+def _e_gestor_de(alvo):
+    return permissoes.pode(permissoes.GERIR_EMPRESA) and empresas.e_subconta(alvo)
+
+
 def apagar(alvo, confirmacao):
     """Apaga a conta "alvo" para sempre, com a memoria e os papeis. Levanta ContaRecusada."""
-    if not permissoes.pode(permissoes.MUDAR_USUARIOS):
-        raise usuarios.ContaRecusada("Só o administrador apaga contas.")
+    administrador = permissoes.pode(permissoes.MUDAR_USUARIOS)
+    if not administrador and not _e_gestor_de(alvo):
+        raise usuarios.ContaRecusada("Só o administrador, ou a conta Empresa dela, apaga uma conta.")
     if usuarios.nome_padrao(confirmacao) != alvo:
         raise usuarios.ContaRecusada(CONFIRME_O_EMAIL)
     if alvo == usuarios.nome_padrao(armazem.dono()):
         raise usuarios.ContaRecusada(NAO_APAGA_A_PROPRIA)
+    if not administrador:
+        return gestao.apagar(alvo)
     with armazem.como(alvo):
         papeis = armazem.papeis()
     if papeis:

@@ -12,7 +12,7 @@ from starlette.exceptions import HTTPException
 
 from app import config
 from app.api.protecao import Protecao, erro
-from app.api.rotas import administracao, conta, conversa, ia
+from app.api.rotas import administracao, conta, conversa, empresa, ia
 from app.nucleo import banco, usuarios
 
 # o registro do Windows pode dizer que .js e texto comum, e o navegador recusaria
@@ -49,10 +49,10 @@ def criar():
     aplicacao.add_exception_handler(RequestValidationError, _pedido_mal_formado)
     aplicacao.add_exception_handler(usuarios.ContaRecusada, _conta_recusada)
     aplicacao.add_exception_handler(banco.ErroBanco, _sem_banco)
-    for assunto in (conta, conversa, ia, administracao):
+    for assunto in (conta, conversa, ia, administracao, empresa):
         aplicacao.include_router(assunto.rotas, prefix="/api")
     # so a pagina e a pasta "assets" sao entregues: nenhum outro arquivo do PC e alcancavel
-    for caminho in ("/", "/admin"):  # a pagina e publica; os dados, so com login
+    for caminho in ("/", "/admin", "/empresa"):  # a pagina e publica; os dados, so com login
         aplicacao.get(caminho)(_pagina)
     aplicacao.mount("/assets", StaticFiles(directory=config.PASTA_DA_TELA / "assets", check_dir=False))
     return aplicacao

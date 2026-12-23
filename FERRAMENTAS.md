@@ -16,6 +16,7 @@
 | prompt_toolkit | 3.0.53 | a caixa de texto e a barra de situação | BSD |
 | wcwidth | 0.9.6 | largura dos caracteres (vem com o prompt_toolkit) | MIT |
 | tzdata | 2026.6 | fusos horários (vem junto com o psycopg) | Apache 2.0 |
+| sqlglot | 30.41.0 | entender o SQL que a IA escreve, para recusar o que não é leitura e aplicar os filtros (procurar palavras proibidas no texto seria fácil de enganar) | MIT |
 | fastapi | 0.168.4 | os endereços da web e a conferência do que chega | MIT |
 | uvicorn | 0.58.0 | o programa que escuta a porta e entrega os pedidos ao FastAPI | BSD |
 
@@ -53,7 +54,7 @@ As senhas geradas ficam em `E:\llm\.env`.
 | @vitejs/plugin-vue | 6.1.2 | ensina o Vite a ler arquivos `.vue` (só para programar) | MIT |
 
 As versões exatas ficam no `package-lock.json`. Nenhuma fonte é baixada (usa a Segoe UI do
-Windows) e nada vem de outro site: os efeitos (íris, névoa, fagulhas) são código próprio.
+Windows) e nada vem de outro site: os efeitos (íris, névoa, estrelas) são código próprio.
 
 ## Serviço externo
 [Tavily](https://tavily.com): busca na internet do comando `/web` (1.000 buscas grátis por
