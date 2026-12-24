@@ -24,13 +24,13 @@ def _situacao():
     return {"conexao": conexoes.resumo(empresas.atual().id), "tipos": conexoes.tipos()}
 
 
-@rotas.post("")
+@rotas.get("")
 def ver(sessao: SessaoDoGestor):
     with armazem.como(sessao.usuario):
         return _situacao()
 
 
-@rotas.post("/ip")
+@rotas.get("/ip")
 def ver_ip(sessao: SessaoDoGestor):
     """O IP que a empresa libera no provedor. So quando ela pede: a resposta vem de fora."""
     return rede.ip_do_oraculo()

@@ -12,7 +12,7 @@ from app.nucleo import armazem, memoria
 rotas = APIRouter(prefix="/ia")
 
 
-@rotas.post("")
+@rotas.get("")
 def ver(sessao: SessaoAtual):
     with armazem.como(sessao.usuario):
         return {**memoria.retrato(), "usuario": sessao.usuario}

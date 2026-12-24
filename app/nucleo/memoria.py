@@ -15,6 +15,7 @@ nunca com os dados do banco.
 
 import json
 import os
+import shutil
 from datetime import datetime
 
 from app import config
@@ -140,6 +141,12 @@ def mudar_texto(nome, texto, empresa=None):
     provisorio = arquivo.with_name(arquivo.name + ".novo")  # grava inteiro ou nada
     provisorio.write_text(texto + "\n", encoding="utf-8")
     os.replace(provisorio, arquivo)
+
+
+def apagar_textos(empresa):
+    """Os textos de uma empresa apagada, com as versoes antigas. Os da primeira ficam: sao os do projeto."""
+    if empresa != empresas.DA_CASA:
+        shutil.rmtree(da_empresa(ARQUIVO_ALMA, empresa).parent, ignore_errors=True)
 
 
 def mudar_item(acao, item_id=None, tipo="fato", texto=""):

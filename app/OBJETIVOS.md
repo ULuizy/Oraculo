@@ -25,7 +25,7 @@ cliente (KPIs + regras + exemplos de perguntas).
 Cada empresa é um tenant isolado: a empresa conecta o próprio banco e gerencia os
 próprios funcionários.
 
-- **Conta Empresa:** toda conta criada por convite ou no PC é de uma empresa. É de dentro dela que
+- **Conta Empresa:** a empresa se cadastra sozinha na tela, sem convite (23/12/2026). Conta criada em `/admin` ou no PC também é de uma empresa. É de dentro dela que
   se criam, removem e gerenciam as subcontas dos funcionários.
 - **Superusuário:** cuida do sistema inteiro em `/admin`, com login separado do chat e tela no formato do admin
   do Django (23/12/2026). Só se cria no PC, pelo prompt, por quem tem o código.

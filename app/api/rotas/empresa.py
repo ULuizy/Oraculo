@@ -17,7 +17,7 @@ from app.nucleo.filtros import Filtro
 rotas = APIRouter(prefix="/empresa")
 
 
-@rotas.post("")
+@rotas.get("")
 def ver(sessao: SessaoDoGestor):
     with armazem.como(sessao.usuario):
         return gestao.painel()
@@ -102,7 +102,7 @@ def mudar_acesso(corpo: MudancaDeAcesso, sessao: SessaoDoGestor):
         return gestao.painel()
 
 
-@rotas.post("/estrutura")
+@rotas.get("/estrutura")
 def ver_estrutura(sessao: SessaoDoGestor):
     with armazem.como(sessao.usuario):
         return gestao.estrutura()

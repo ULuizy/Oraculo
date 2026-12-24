@@ -11,6 +11,7 @@ from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request, Response
 
+from app.api.protecao import veio_por_https
 from app.nucleo import armazem, permissoes, usuarios
 
 COOKIE = "oraculo_sessao"
@@ -18,10 +19,14 @@ VALIDADE_DA_SESSAO = 12 * 3600  # segundos
 ESPERA_APOS_SENHA_ERRADA = 1
 MAXIMO_DE_SENHAS_ERRADAS = 5  # seguidas, no mesmo usuario
 BLOQUEIO_DE_LOGIN = 300  # segundos
+MAXIMO_POR_ORIGEM = 20  # senhas erradas, somando todas as contas (um escritorio inteiro pode ter um endereco so)
+CADASTROS_POR_ORIGEM = 5  # tentativas de cadastrar empresa
+JANELA_DO_CADASTRO = 3600  # segundos
+MUITAS_TENTATIVAS = "Muitas tentativas. Espere alguns minutos."
 SAUDACAO = "Oi{}! Eu sou o Oráculo. O que você quer descobrir hoje?"
 
 SESSOES = {}  # valor do cookie -> Sessao
-SENHAS_ERRADAS = {}  # usuario -> horarios dos erros recentes
+SENHAS_ERRADAS = {}  # conta ou origem -> horarios das tentativas recentes
 _CONTANDO = threading.Lock()
 
 
@@ -58,7 +63,7 @@ class Sessao:
 def gravar_cookie(pedido, resposta, nome, valor, validade, caminho="/"):
     resposta.set_cookie(
         nome, valor, max_age=validade, path=caminho, httponly=True, samesite="strict",
-        secure=pedido.headers.get("X-Forwarded-Proto") == "https",  # pelo tunel
+        secure=veio_por_https(pedido),
     )
 
 
@@ -133,26 +138,52 @@ def exigir_gestor(sessao: SessaoAtual):
 SessaoDoGestor = Annotated[Sessao, Depends(exigir_gestor)]
 
 
-def _erros_recentes(nome):
-    limite = time.time() - BLOQUEIO_DE_LOGIN
-    return [hora for hora in SENHAS_ERRADAS.get(nome, []) if hora > limite]
+def _recentes(chave, janela):
+    limite = time.time() - janela
+    return [hora for hora in SENHAS_ERRADAS.get(chave, []) if hora > limite]
 
 
-def contar_tentativa(nome):
+def _origem(pedido):
+    """De onde vem, pelo tunel (o uvicorn le o X-Forwarded-For dele). Deste PC, ou sem essa informacao: None,
+    porque contar todos juntos deixaria um estranho bloquear todo mundo."""
+    endereco = pedido.client.host if pedido and pedido.client else ""
+    return None if endereco in ("", "127.0.0.1", "::1") else f"origem {endereco}"
+
+
+def contar_tentativa(nome, pedido=None):
     """Conta como erro antes de conferir a senha; se ela estiver certa, esquecer_senhas_erradas.
 
-    Contar depois deixaria varias tentativas ao mesmo tempo passarem do limite.
+    Contar depois deixaria varias tentativas ao mesmo tempo passarem do limite. Conta por conta e por
+    origem: a mesma senha tentada em muitas contas tambem para.
     """
+    limites = {nome: MAXIMO_DE_SENHAS_ERRADAS, _origem(pedido): MAXIMO_POR_ORIGEM}
+    limites.pop(None, None)
     with _CONTANDO:
-        erros = _erros_recentes(nome)
-        if len(erros) >= MAXIMO_DE_SENHAS_ERRADAS:
-            raise HTTPException(HTTPStatus.TOO_MANY_REQUESTS,
-                                "Muitas tentativas. Espere alguns minutos.")
-        SENHAS_ERRADAS[nome] = [*erros, time.time()]
+        for chave in [c for c in SENHAS_ERRADAS if not _recentes(c, JANELA_DO_CADASTRO)]:
+            del SENHAS_ERRADAS[chave]  # nomes inventados nao podem encher a memoria
+        erros = {chave: _recentes(chave, BLOQUEIO_DE_LOGIN) for chave in limites}
+        if any(len(erros[chave]) >= maximo for chave, maximo in limites.items()):
+            raise HTTPException(HTTPStatus.TOO_MANY_REQUESTS, MUITAS_TENTATIVAS)
+        for chave, horas in erros.items():
+            SENHAS_ERRADAS[chave] = [*horas, time.time()]
 
 
-def esquecer_senhas_erradas(nome):
-    SENHAS_ERRADAS.pop(nome, None)
+def esquecer_senhas_erradas(nome, pedido=None):
+    with _CONTANDO:
+        SENHAS_ERRADAS.pop(nome, None)
+        if da_origem := SENHAS_ERRADAS.get(_origem(pedido)):
+            da_origem.pop()  # so esta tentativa: acertar uma conta nao perdoa os erros nas outras
+
+
+def contar_cadastro(pedido):
+    """O cadastro aberto, por origem: um estranho sozinho nao gasta o limite de todos."""
+    if not (origem := _origem(pedido)):
+        return
+    with _CONTANDO:
+        feitos = _recentes(f"cadastro {origem}", JANELA_DO_CADASTRO)
+        if len(feitos) >= CADASTROS_POR_ORIGEM:
+            raise HTTPException(HTTPStatus.TOO_MANY_REQUESTS, MUITAS_TENTATIVAS)
+        SENHAS_ERRADAS[f"cadastro {origem}"] = [*feitos, time.time()]
 
 
 def esperar():

@@ -1,4 +1,4 @@
-"""Quem pode entrar pela web: conferir a senha, trocar e criar conta com convite.
+"""Quem pode entrar pela web: conferir a senha, trocar e criar conta (empresa nova, ou com convite).
 
 A senha nunca e guardada: so o resultado de uma conta de mao unica (scrypt, com um
 "sal" sorteado). Para conferir, o programa refaz a conta e compara. Assim, quem
@@ -10,16 +10,20 @@ import hashlib
 import hmac
 import re
 import secrets
+from functools import cache, partial
 
 import psycopg
 
 from app.nucleo import armazem
 
+VERSAO_DO_HASH, VOLTAS = "v2", 5  # 5 voltas de scrypt: descobrir uma senha pelo hash custa 5 vezes mais
 MINIMO_DA_SENHA = 10
 MAXIMO_DA_SENHA = 200
 EMAIL_VALIDO = re.compile(r"[^@\s]{1,64}@[^@\s]+\.[^@\s]{2,}")
 MAXIMO_DO_EMAIL = 254
 MAXIMO_DO_APELIDO = 40
+MAXIMO_DO_NOME_DA_EMPRESA = 100
+EMPRESAS_POR_HORA = 10  # no cadastro aberto, somando todo mundo: o link e publico
 SEM_CONTA = "Não existe conta ativa com esse e-mail."
 EMAIL_EM_USO = "Esse e-mail já tem conta."
 CONFIRME_O_EMAIL = "Para apagar, digite o e-mail da conta exatamente como ele é."
@@ -37,20 +41,42 @@ def nome_padrao(nome):
     return nome.strip().casefold()
 
 
-def _derivar(senha, sal):
-    return hashlib.scrypt(senha.encode("utf-8"), salt=sal, n=2**14, r=8, p=1).hex()
+def _derivar(senha, sal, voltas):
+    return hashlib.scrypt(senha.encode("utf-8"), salt=sal, n=2**14, r=8, p=voltas).hex()
 
 
 def hash_da_senha(senha):
     sal = secrets.token_bytes(16)
-    return f"{sal.hex()}${_derivar(senha, sal)}"
+    return f"{VERSAO_DO_HASH}${sal.hex()}${_derivar(senha, sal, VOLTAS)}"
 
 
 def senha_confere(senha, guardado):
-    sal, separador, esperado = guardado.partition("$")
-    if not separador:  # contas criadas antes do cadastro pela tela: SHA-256 simples
+    partes = guardado.split("$")
+    if len(partes) == 1:  # contas criadas antes do cadastro pela tela: SHA-256 simples
         return hmac.compare_digest(hashlib.sha256(senha.encode("utf-8")).hexdigest(), guardado)
-    return hmac.compare_digest(_derivar(senha, bytes.fromhex(sal)), esperado)
+    *versao, sal, esperado = partes  # sem versao: scrypt com uma volta so
+    return hmac.compare_digest(_derivar(senha, bytes.fromhex(sal), VOLTAS if versao else 1), esperado)
+
+
+@cache
+def _hash_de_ninguem():
+    return hash_da_senha("ninguem")
+
+
+def conferir_e_fortalecer(senha, guardado, gravar):
+    """O hash que vale, se a senha confere; senao, None. "guardado" e None quando a conta nao existe.
+
+    Demora o mesmo nos dois casos: o tempo nao conta quem tem conta. Hash de um jeito antigo e trocado
+    pelo atual nesta hora, a unica em que a senha esta aqui: gravar(antigo, novo).
+    """
+    confere = senha_confere(senha, guardado or _hash_de_ninguem())
+    if not (guardado and confere):
+        return None
+    if guardado.startswith(f"{VERSAO_DO_HASH}$"):
+        return guardado
+    novo = hash_da_senha(senha)
+    gravar(guardado, novo)
+    return novo
 
 
 def hash_do_convite(codigo):
@@ -68,10 +94,14 @@ def hash_guardado(nome):
     return linha[0] if linha else None
 
 
+def _fortalecer(nome, antigo, novo):
+    with armazem.conexao() as conexao:
+        conexao.execute("UPDATE usuarios SET senha_hash = %s WHERE nome = %s AND senha_hash = %s", (novo, nome, antigo))
+
+
 def conferir(nome, senha):
     """Devolve o hash se nome e senha conferem; senao, None."""
-    guardado = hash_guardado(nome)
-    return guardado if guardado and senha_confere(senha, guardado) else None
+    return conferir_e_fortalecer(senha, hash_guardado(nome), partial(_fortalecer, nome))
 
 
 def validar_email(email):
@@ -86,6 +116,14 @@ def validar_senha(nome, senha):
         raise ContaRecusada(f"A senha precisa de pelo menos {MINIMO_DA_SENHA} caracteres.")
     if nome.partition("@")[0] in senha.casefold():
         raise ContaRecusada("A senha não pode conter o seu usuário nem a parte do e-mail antes do @.")
+
+
+def nome_da_empresa(nome):
+    """O nome arrumado, ou a recusa com o que corrigir."""
+    nome = " ".join(nome.split())
+    if not 1 <= len(nome) <= MAXIMO_DO_NOME_DA_EMPRESA or nome.isdigit():  # no PC, um numero e o da empresa
+        raise ContaRecusada(f"O nome da empresa precisa de 1 a {MAXIMO_DO_NOME_DA_EMPRESA} letras, e não pode ser só número.")
+    return nome
 
 
 def apelido(nome):
@@ -158,17 +196,28 @@ def _nome_tem_dono(conexao, nome):
     ).fetchone()
 
 
-def cadastrar(nome, senha, convite):
-    """Cria a conta que o convite permite e gasta o convite, tudo ou nada. Devolve o hash da senha."""
+def _cadastrar(funcao, *antes, nome, senha, depois=()):
+    """Cria a conta por uma funcao do banco, tudo ou nada. Devolve o hash da senha."""
     nome = nome_padrao(nome)
     validar_email(nome)
     validar_senha(nome, senha)
     senha_hash = hash_da_senha(senha)
-    with armazem.conexao() as conexao:  # um erro aqui dentro desfaz o gasto do convite
+    valores = (*antes, nome, senha_hash, *depois)
+    with armazem.conexao() as conexao:
         try:
-            conexao.execute("SELECT cadastrar_com_convite(%s, %s, %s)", (hash_do_convite(convite), nome, senha_hash))
+            conexao.execute(f"SELECT {funcao}({', '.join(['%s'] * len(valores))})", valores)
         except psycopg.errors.UniqueViolation:
             raise ContaRecusada(EMAIL_EM_USO) from None
         except psycopg.errors.RaiseException as recusa:
             raise ContaRecusada(recusa.diag.message_primary) from None
     return senha_hash
+
+
+def cadastrar_com_convite(nome, senha, convite):
+    """Cria a conta que o convite permite e gasta o convite."""
+    return _cadastrar("cadastrar_com_convite", hash_do_convite(convite), nome=nome, senha=senha)
+
+
+def cadastrar_empresa(empresa, nome, senha):
+    """O cadastro aberto: uma empresa nova e a conta Empresa dela."""
+    return _cadastrar("cadastrar_empresa", nome_da_empresa(empresa), nome=nome, senha=senha, depois=(EMPRESAS_POR_HORA,))

@@ -11,12 +11,13 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
 from app import config
+from app.api import selo
 from app.api.protecao import Protecao, erro
 from app.api.rotas import administracao, banco, conta, conversa, empresa, ia
 from app.nucleo import usuarios
-from app.nucleo.administracao import NaoExiste
 from app.nucleo.conectores import ErroBanco, ErroDeConexao, ErroDeConsulta
 from app.nucleo.memoria import TextoRecusado
+from app.nucleo.secoes import NaoExiste
 
 # o registro do Windows pode dizer que .js e texto comum, e o navegador recusaria
 mimetypes.add_type("text/javascript", ".js")
@@ -27,8 +28,9 @@ def _erro_http(_, falha):
     return erro(falha.status_code, "Não existe." if nao_existe else falha.detail)
 
 
-def _pedido_mal_formado(_, __):
-    return erro(HTTPStatus.BAD_REQUEST, "Pedido mal formado.")
+def _pedido_mal_formado(_, falha):
+    sem_selo = any(motivo["type"] == selo.RECUSADO for motivo in falha.errors())
+    return erro(HTTPStatus.BAD_REQUEST, selo.AVISO if sem_selo else "Pedido mal formado.")
 
 
 def _recusado(_, motivo):

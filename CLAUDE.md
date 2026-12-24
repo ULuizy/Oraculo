@@ -39,12 +39,12 @@ app/config.py
 app/nucleo/    chat.py (fluxo), decisao.py (o que consultar), modelo.py (LLM), banco.py (o Acesso de cada pessoa),
                conectores/ (um arquivo por tipo de banco; rede.py: endereço e SSL; por_conector.py), conexoes.py, cofre.py, internet.py, memoria.py, armazem.py,
                usuarios.py (login do chat), administradores.py (login do /admin), contas.py (/usuario), permissoes.py,
-               administracao.py (seções, listas e mudanças do /admin), servicos.py,
+               secoes.py (o que o /admin lista e abre), administracao.py (o que ele muda), servicos.py,
                atendimento.py (porta única para o chat), empresas.py, gestao.py (o que o gestor faz),
                validador.py, filtros.py
 app/terminal/  conversa.py (laço e comandos), janela.py, tela.py, monitor.py, area_de_transferencia.py
 app/api/       aplicacao.py (monta o FastAPI), rotas/ (conta, conversa, ia, administracao, empresa, banco), sessoes.py, sessoes_do_administrador.py,
-               esquemas.py (Pydantic), transmissao.py (resposta aos poucos), protecao.py (CSP, limites)
+               esquemas.py (Pydantic), selo.py (senha cifrada), transmissao.py (resposta aos poucos), protecao.py (CSP, limites)
                nucleo não importa terminal nem api
 conector/  o Conector, que a empresa instala ao lado do banco dela (conector.py: a porta; bancos.py: cada tipo; requirements.txt, Dockerfile, LEIA-ME.md); a tela entrega em .zip
 oraculo/   ALMA.md (personalidade; ALMA_PADRAO.md é o modelo das empresas novas), BANCO.md (o que são as tabelas que o modelo confunde),
@@ -117,14 +117,20 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
 - `app/api` escuta só em `127.0.0.1:8050`, entrega `dist/` e responde em linhas JSON (etapa, sql,
   aviso, texto, fim, memoria, erro). Reaproveita `chat.responder`, que roda numa thread; se a pessoa
   para ou fecha a aba, o modelo também para. `/docs` do FastAPI fica desligado de propósito.
+- **Rotas (pedido do usuário, 23/12/2026: "parecida com o Django, uma função que faça sentido"):** ler é GET, mudar é POST, e o
+  endereço diz o que é. No admin, cada seção tem as suas (`GET /contas?q=&o=&p=`, `GET /contas/ID`, `POST /contas/criar`, `/contas/acao`,
+  `/contas/ID/salvar`), com os mesmos parâmetros do endereço da página. Nunca voltar a uma rota genérica (`/lista`, `/registro`) nem mandar
+  na resposta o que a tela não mostra.
 - Permissão nas rotas: `SessaoAtual`, `SessaoDoGestor` e, no `/api/admin`, `AdministradorAtual`. Rota nova usa uma delas.
   Só `/api/eu` e `/api/admin/eu` respondem 200 com `null` sem login: um 401 ali aparecia como erro no console.
 - Login por **e-mail** e senha (pedido do usuário, 21/12/2026); o banco guarda só o hash (scrypt
   com sal; SHA-256 nas contas antigas). Contas antigas com nome simples (`camila`) continuam
-  entrando até ganharem e-mail (`usuarios.bat unir camila EMAIL`). Conta nova: convite
+  entrando até ganharem e-mail (`usuarios.bat unir camila EMAIL`). Conta nova: **cadastro aberto
+  para empresa nova, sem convite** (pedido do usuário, 23/12/2026; `/cadastrar/empresa`, função `cadastrar_empresa`: sempre uma empresa nova,
+  nunca uma que já existe; até `usuarios.EMPRESAS_POR_HORA` por hora, somando todos; e-mail não confirmado). Para entrar numa que já existe: convite
   (`usuarios.bat convite EMPRESA`, 1 conta, 7 dias) ou `usuarios.bat criar EMAIL EMPRESA`, sempre de **Empresa**; as de
-  funcionário, só de dentro da conta da empresa. **Nunca abrir
-  cadastro sem convite**: o link é público. Dados de conta: ver "Segurança" (comando `/usuario`
+  funcionário, só de dentro da conta da empresa. **Funcionário
+  nunca se cadastra sem convite**, e o cadastro aberto nunca entra em empresa que já existe: o link é público. Dados de conta: ver "Segurança" (comando `/usuario`
   e Trocar senha, no menu da conta). `oraculo_app` não remove usuário nem cria convite. 5 senhas erradas
   bloqueiam o nome por 5 min (qualquer um pode provocar isso). Sessões ficam na memória do
   servidor (12 h). Memória por usuário (`armazem.como`).
@@ -161,7 +167,7 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
 - **A tela só chama o servidor quando a pessoa clica (regra do usuário, 23/12/2026; vale também para o admin):** nada de
   ler antes, por tempo ou "para atualizar". A única exceção é `/eu` (ou `/admin/eu`) ao abrir a página, para saber quem é.
   O painel é lido ao abrir; se o Oráculo aprende algo, aparece "Atualizar". No admin, o menu vem junto com o login, as
-  contagens só na página de início (`/totais`) e as empresas do filtro junto com a lista. A estrutura do banco da empresa
+  contagens só na página de início (`/totais`) e as empresas do filtro só em "Escolher empresa…" (`/empresas/opcoes`). A estrutura do banco da empresa
   só é lida se há filtro para mostrar ou em "Novo filtro". Medido no Chrome: 1 ou 2 chamadas por clique, 0 parado.
   Cada pedido pelo túnel custa cerca de 0,45 s: na primeira vez, o painel mostra "Carregando…".
 - Conexão pelo túnel: o servidor manda um evento `vivo` a cada 10 s de silêncio (a tela ignora) e só
@@ -181,10 +187,20 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
   - Quem administra fica na tabela `administradores`, fora de `usuarios`. Um gatilho no banco impede o mesmo e-mail nos dois
     lados. Cookie próprio (`oraculo_admin`, só em `/api/admin`; 2 h sem uso, 12 h no total) e contagem de senhas erradas à parte.
     O login do chat responde o mesmo de um e-mail que não existe. **Não juntar os dois logins de novo.**
-  - `administracao.SECOES` descreve cada seção (colunas, filtros, ordem, busca, ações); a tela se desenha com isso
-    (`Lista.vue`, `FiltrosDaLista.vue`). Seção ou coluna nova: lá. Do pedido só entram valores; o que não existe dá 404.
+  - `secoes.SECOES` descreve cada seção, como um ModelAdmin (colunas, detalhes da ficha, filtros, ordem, busca, ações); a tela se desenha
+    com isso (`Lista.vue`, `FiltrosDaLista.vue`). Coluna nova: lá. Seção nova: lá e as rotas dela. Do pedido só entram valores; o que não
+    existe, filtro também, dá 404.
+  - Consultas (medido em 23/12/2026 com 50 mil contas e 200 mil memórias inventadas): cada clique faz de 2 a 4; a resposta de uma lista caiu de cerca de
+    80 KB para 10 KB, e Memórias de 44 para 6,5 ms. Teste que segura isso: `test_cada_clique_traz_so_o_que...`. O total só é contado quando a página
+    não basta para saber; `NULLS LAST` só em coluna `vazia` (com ele o `DESC` não usa o índice); ligação só `LEFT JOIN` pela chave.
+    Ordenar contas por "Memórias" ainda conta todas (cerca de 115 ms nesse volume).
   - Mudanças: funções `admin_*` (`SECURITY DEFINER`), que recebem quem pede e conferem no banco (`conferir_administrador`).
     Conta criada aqui é sempre Empresa. Convites, filtros, bancos e administradores: nunca mostrar código, hash, endereço ou senha.
+  - **O administrador apaga qualquer registro e muda a senha de qualquer um (pedido do usuário, 23/12/2026):** `POST /SECAO/apagar` (um ou
+    vários; a pessoa escreve "apagar") chama `admin_apagar`, que vale para as 7 seções. Empresa leva contas, convites, conexão, linhas das tabelas
+    antigas e a pasta `oraculo/empresas/ID` (os arquivos da primeira ficam: são os do projeto). Apagar banco zera filtros e `ve_tudo` da empresa
+    (`recomecar_acessos`): sem a última conexão, `conectar_banco` não saberia que o banco é outro. Senha: `/contas/ID/senha` e `/administradores/ID/senha`,
+    escolhida ou sorteada, provisória ou não. Ninguém apaga a própria conta de administrador, e a própria senha pede a atual.
   - Busca, filtros, ordem e página ficam no endereço (`?q=&o=&p=`). A faixa verde (`anunciar`), onde sai a senha
     gerada, some ao mudar de página: primeiro navega, depois avisa. `django.css` vale só dentro de `.dj`.
   - **Não há "Ações recentes"** como no Django: seria auditoria, que o usuário mandou tirar. Só se ele pedir.
@@ -258,7 +274,7 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
   `auditoria` antiga ficou, sem uso e sem acesso do app: só apagar se ele pedir.
 - Mudou o acesso: `sessoes.recomecar_conversas_de` esvazia o histórico, que tinha dados antigos.
 - Migração feita no banco real em 23/12/2026; cópia de antes em `dados/oraculo_antes_das_empresas_*.sql`.
-- Testes (23/12/2026): 201 no servidor, mais 6 do `test_mysql.py` (passaram no MySQL 8.4 e no MariaDB 11.4 de verdade), e 11 na tela, num PostgreSQL temporário com SSL; a aba Banco de dados foi
+- Testes (23/12/2026): 216 no servidor, mais 6 do `test_mysql.py` (passaram no MySQL 8.4 e no MariaDB 11.4 de verdade), e 11 na tela, num PostgreSQL temporário com SSL; a aba Banco de dados foi
   percorrida no Chrome com modelo de mentira (computador e 360 px). A administração também, clara, escura e em 360 px. **Não testado:** SQL Server de verdade
   (só a recusa sem SSL, o validador e a forma do SQL), provedor na internet, modelo real com schemas, celular de verdade.
 
@@ -298,8 +314,8 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
 - Depois de cada resposta, `memoria.aprender` olha **só a mensagem da pessoa** (nunca linhas do
   banco) e pode guardar ou esquecer fatos e jeitos. 30 ativos de cada tipo vão para o modelo.
 - O aprendido fica no banco `oraculo`, tabela `lembrancas` (`app/armazem.py`): dono, tipo, texto,
-  criada_em, esquecida_em. **Nada é apagado nem reescrito** (a única exceção é apagar a
-  conta inteira, ver "Segurança"); o usuário `oraculo_app` nem tem
+  criada_em, esquecida_em. **Nada é apagado nem reescrito** (as exceções: o administrador, em `/admin`, e a conta
+  apagada pela empresa, ver "Segurança"); o usuário `oraculo_app` nem tem
   permissão para isso. O dono é o e-mail da conta: na web, o de quem entrou; no terminal, a conta
   ligada ao usuário do Windows (`usuarios.bat vincular EMAIL`; sem ligação, o próprio usuário
   do Windows). Só o `usuarios.bat unir` move memória de um dono para outro (migração manual).
@@ -320,15 +336,22 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
 - Não há reorganização periódica da memória.
 
 ## Segurança (não afrouxar sem o usuário pedir)
+- **Senha nunca sai do navegador em texto puro (pedido do usuário, 23/12/2026):** `src/selo.js` a cifra (ECDH P-256 + HKDF + AES-GCM, `crypto.subtle`) com a
+  chave de `GET /api/chave`, num token que serve uma vez e por 2 minutos; `app/api/selo.py` abre antes das rotas (tipo `Selada`). `api.js` faz isso
+  sozinho com os campos `SECRETOS` (senha, atual, nova, convite): campo novo entra lá, em `testes/navegador.py` e como `Selada` no esquema. Texto puro é
+  recusado; sem `crypto.subtle` (http que não seja este PC) a tela não envia. Não protege de quem trocar o JavaScript da página, nem de um PC invadido.
+  As senhas sorteadas e o código de convite ainda voltam legíveis na resposta: é ali que aparecem, uma vez, para quem os criou.
+- Sessão: token sorteado num cookie `HttpOnly`, `SameSite=strict` e, pelo túnel, `Secure`. Não trocar por JWT no `localStorage`: qualquer script o leria.
+- Login: 5 erros por conta e 20 por origem em 5 min (`X-Forwarded-For` do túnel, lido pelo uvicorn; **não conferido se o túnel do VS Code o manda**: sem
+  ele, vale só o limite por conta). Cadastro de empresa: 5 tentativas por hora e por origem. Conta que não existe demora o mesmo.
+- Hash: scrypt com 5 voltas (`v2$sal$hash`); SHA-256 e o scrypt de uma volta são trocados no próximo login (`conferir_e_fortalecer`).
 - **Mudar dados e apagar (pedido do usuário, 21/12/2026) valem só para o banco do próprio
   Oráculo** (`usuarios`, `lembrancas`, `papeis`), **nunca para os dados da empresa**: o chat só
   lê a empresa, e o usuário `chat_admin` (que existiu por engano) foi removido.
-- **Apagar: só uma conta inteira, só pela tela: o administrador, qualquer uma; o gestor, as dos
-  funcionários da empresa dele** (pedidos do usuário em 21 e 23/12/2026; a regra antiga era "nunca"). `oraculo_app`
-  continua sem DELETE e TRUNCATE nas tabelas: só executa as funções `admin_apagar_conta` e `apagar_subconta` (`SECURITY
-  DEFINER`), que tiram a conta, a memória dela (também as esquecidas), os papéis e o e-mail dos
-  convites. As rotas exigem o e-mail digitado, e quem tem papel é recusado (tira-se o papel antes). Não tem volta. Fora isso, nada é apagado:
-  esquecer memória e `usuarios.bat remover` (desativar) só marcam a data.
+- **Apagar (regra mudada pelo usuário em 23/12/2026; antes era só conta inteira): o administrador apaga qualquer registro das seções do `/admin`;
+  a empresa, só as contas dos funcionários dela.** `oraculo_app` continua sem DELETE e TRUNCATE nas tabelas: só executa `admin_apagar` e
+  `apagar_subconta` (`SECURITY DEFINER`), que conferem quem pede. Não tem volta. Na página Empresa ainda se digita o e-mail, e quem tem papel é
+  recusado. Fora isso, nada é apagado: esquecer memória e `usuarios.bat remover` (desativar) só marcam a data. **Nunca nos bancos das empresas.**
 - **Mudar dados de conta** (`app/contas.py`, comando `/usuario`, no terminal e na web; não passa
   pelo modelo, para a senha nova não ir para ele nem para o histórico): cada pessoa muda a própria
   conta (nome de exibição, e-mail); a conta **Empresa**, a dos funcionários dela; o administrador, a de

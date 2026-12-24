@@ -14,11 +14,12 @@ from unittest import mock
 import uvicorn
 
 from app import config
-from app.api import aplicacao, protecao, sessoes, transmissao
+from app.api import aplicacao, esquemas, protecao, selo, sessoes, transmissao
 from app.api.rotas import conversa
 from app.nucleo import (
     armazem, banco, chat, decisao, empresas, gestao, internet, memoria, modelo, usuarios,
 )
+from testes.navegador import SECRETOS, corpo_selado, selar
 from testes.test_fluxo import ArmazemDeMentira, usar_empresa_de_mentira
 
 SENHA = "senha-de-teste"
@@ -94,12 +95,12 @@ class TestaApi(unittest.TestCase):
             return json.dumps({"tabelas": ["produtos"]})
         return json.dumps({"consultas": ["SELECT count(*) FROM produtos"]})
 
-    def pedir(self, caminho, corpo=None, cookie="", tipo="application/json"):
+    def pedir(self, caminho, corpo=None, cookie="", tipo="application/json", **cabecalhos):
         """Devolve (status, cabecalhos, texto)."""
-        dados = json.dumps(corpo).encode() if corpo is not None else None
+        dados = json.dumps(corpo_selado(corpo)).encode() if corpo is not None else None
         pedido = urllib.request.Request(
             self.endereco + caminho, data=dados,
-            headers={"Content-Type": tipo, "Cookie": cookie},
+            headers={"Content-Type": tipo, "Cookie": cookie, **cabecalhos},
         )
         try:
             with urllib.request.urlopen(pedido, timeout=10) as resposta:
@@ -132,6 +133,61 @@ class TestaApi(unittest.TestCase):
             self.assertEqual(self.entrar("errada")[0], 401)
         self.assertEqual(self.entrar()[0], 429)  # nem a certa entra durante o bloqueio
 
+    def _entrar_com(self, senha):
+        """O token vai como esta, sem passar pelo que a tela faria."""
+        with mock.patch(f"{__name__}.corpo_selado", lambda corpo: corpo):
+            return self.pedir("/api/entrar", {"nome": "ana@exemplo.com", "senha": senha})
+
+    def test_senha_so_entra_cifrada_e_cada_token_serve_uma_vez(self):
+        self.assertEqual(self._entrar_com(SENHA)[::2], (400, json.dumps({"erro": selo.AVISO}, ensure_ascii=False, separators=(",", ":"))))
+        token = selar(SENHA)
+        self.assertNotIn(SENHA, token)
+        self.assertEqual(self._entrar_com(token)[0], 200)
+        self.assertEqual(self._entrar_com(token)[0], 400)  # copiado do caminho, nao abre nada
+        prazo, resto = selar(SENHA).split(".", 1)
+        partes = selar(SENHA).split(".")
+        for ruim in (f"{int(prazo) + 999}.{resto}", ".".join([*partes[:4], partes[4][:-4] + "AAAA"]), ".".join([*partes[:2], "AAAA", *partes[3:]]),
+                     "a.b.c.d.e", "x" * 5000, 7, None, ["x"]):
+            with self.subTest(ruim=str(ruim)[:30]):
+                self.assertEqual(self._entrar_com(ruim)[0], 400)
+        with mock.patch.object(selo, "VALIDADE", -1):
+            vencido = selar(SENHA)
+        self.assertEqual(self._entrar_com(vencido)[0], 400)
+        self.assertEqual(self.entrar()[0], 200)
+
+    def test_nenhum_formato_aceita_segredo_em_texto_puro(self):
+        conferidos = 0
+        for formato in vars(esquemas).values():
+            for nome, campo in getattr(formato, "model_fields", {}).items():
+                if nome in SECRETOS:
+                    with self.subTest(formato=formato.__name__, campo=nome):
+                        self.assertIn(selo.abrir, [getattr(regra, "func", None) for regra in campo.metadata])
+                        self.assertFalse(campo.repr)
+                    conferidos += 1
+        self.assertGreaterEqual(conferidos, 8)
+
+    def test_uma_senha_tentada_em_muitas_contas_tambem_para(self):
+        entrar = lambda nome, senha, origem: self.pedir("/api/entrar", {"nome": nome, "senha": senha}, **{"X-Forwarded-For": origem})[0]
+        self._trocar(sessoes, "MAXIMO_POR_ORIGEM", new=4)
+        for n in range(3):
+            self.assertEqual(entrar(f"conta{n}@x.com", "errada", "203.0.113.9"), 401)
+        self.assertEqual(entrar("ana@exemplo.com", SENHA, "203.0.113.9"), 200)  # acertar nao gasta...
+        self.assertEqual(entrar("conta3@x.com", "errada", "203.0.113.9"), 401)  # ...nem perdoa
+        self.assertEqual(entrar("ana@exemplo.com", SENHA, "203.0.113.9"), 429)
+        self.assertEqual(entrar("ana@exemplo.com", SENHA, "1.2.3.4, 203.0.113.9"), 429)  # endereco inventado na frente
+        self.assertEqual(entrar("ana@exemplo.com", SENHA, "203.0.113.10"), 200)
+
+    def test_nomes_inventados_nao_enchem_a_memoria(self):
+        sessoes.SENHAS_ERRADAS.update({f"n{n}": [time.time() - sessoes.JANELA_DO_CADASTRO - 1] for n in range(50)})
+        self.entrar("errada")
+        self.assertEqual(list(sessoes.SENHAS_ERRADAS), ["ana@exemplo.com"])
+
+    def test_pelo_tunel_o_cookie_e_a_pagina_so_andam_cifrados(self):
+        _, cabecalhos, _ = self.pedir("/api/entrar", {"nome": "ana@exemplo.com", "senha": SENHA}, **{"X-Forwarded-Proto": "https"})
+        self.assertIn("Secure", cabecalhos["Set-Cookie"])
+        self.assertIn("max-age", cabecalhos["Strict-Transport-Security"])
+        self.assertIsNone(self.pedir("/")[1]["Strict-Transport-Security"])
+
     def test_senhas_erradas_ao_mesmo_tempo_nao_escapam_do_bloqueio(self):
         conferidas = []
 
@@ -155,11 +211,11 @@ class TestaApi(unittest.TestCase):
             self.senhas["bia@exemplo.com"] = usuarios.hash_da_senha(senha)
             return self.senhas["bia@exemplo.com"]
 
-        self._trocar(usuarios, "cadastrar", new=cadastrar)
+        self._trocar(usuarios, "cadastrar_com_convite", new=cadastrar)
         conta = {"nome": "Bia@exemplo.com", "senha": SENHA, "convite": "ruim"}
-        status, _, texto = self.pedir("/api/cadastrar", conta)
+        status, _, texto = self.pedir("/api/cadastrar/convite", conta)
         self.assertEqual((status, json.loads(texto)), (400, {"erro": "Convite inválido."}))
-        status, cabecalhos, _ = self.pedir("/api/cadastrar", {**conta, "convite": "bom"})
+        status, cabecalhos, _ = self.pedir("/api/cadastrar/convite", {**conta, "convite": "bom"})
         cookie = cabecalhos["Set-Cookie"].split(";")[0]
         self.assertEqual((status, self.quem_entrou(cookie)), (200, "bia@exemplo.com"))
 
@@ -232,14 +288,14 @@ class TestaApi(unittest.TestCase):
         falsos["bia@exemplo.com"].mudar([], [("fato", "segredo da Bia")])
         self._trocar(armazem, "papeis", return_value=["empresa"])
         cookie = self.cookie()
-        status, dados = self.ia("", {"usuario": "bia@exemplo.com"}, cookie)  # pedir a de outra pessoa nao adianta
+        status, dados = self.ia("?usuario=bia@exemplo.com", None, cookie)  # pedir a de outra pessoa nao adianta
         self.assertEqual((status, dados["usuario"], dados["alma"]), (200, "ana@exemplo.com", "Alma do projeto."))
         self.assertNotIn("segredo da Bia", str(dados))
         for caminho, corpo in (("/texto", {"nome": "alma", "texto": "mude"}), ("/memoria", {"acao": "incluir", "texto": "x"})):
             with self.subTest(caminho=caminho):
                 self.assertIn(self.ia(caminho, corpo, cookie)[0], (404, 405))
         self.assertEqual(memoria.ler(memoria.ARQUIVO_ALMA), "Alma do projeto.")
-        self.assertEqual(self.pedir("/api/ia", {}, "")[0], 401)
+        self.assertEqual(self.pedir("/api/ia")[0], 401)
 
     def test_cookie_protegido(self):
         status, cookie = self.entrar()

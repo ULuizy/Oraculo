@@ -18,7 +18,13 @@ CABECALHOS = {
 }
 # o nome destes arquivos muda quando o conteudo muda: o navegador pode guardar
 PASTA_QUE_PODE_GUARDAR = "/assets/"
+SO_POR_HTTPS = "max-age=31536000"  # o navegador nunca mais abre este endereco sem cifra
 GUARDAR = "public, max-age=31536000, immutable"
+
+
+def veio_por_https(pedido):
+    """Pelo tunel, que avisa neste cabecalho: ate aqui, o caminho e dentro do PC."""
+    return pedido.headers.get("X-Forwarded-Proto") == "https"
 
 
 def erro(status, mensagem):
@@ -53,6 +59,8 @@ class Protecao:
             if mensagem["type"] == "http.response.start":
                 cabecalhos = MutableHeaders(scope=mensagem)
                 cabecalhos.update(CABECALHOS)
+                if veio_por_https(Request(scope)):
+                    cabecalhos["Strict-Transport-Security"] = SO_POR_HTTPS
                 if scope["path"].startswith(PASTA_QUE_PODE_GUARDAR) and mensagem["status"] == HTTPStatus.OK:
                     cabecalhos["Cache-Control"] = GUARDAR
             await send(mensagem)

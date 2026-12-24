@@ -38,13 +38,15 @@ def painel():
         contas = conexao.execute(
             "SELECT u.nome, u.apelido, u.criado_em, u.desativado_em, u.ve_tudo, "
             "  ARRAY(SELECT p.papel FROM papeis p WHERE lower(p.usuario) = u.nome "
-            "        AND p.revogado_em IS NULL ORDER BY p.papel) "
+            "        AND p.revogado_em IS NULL ORDER BY p.papel), "
+            "  (SELECT coalesce(jsonb_agg(jsonb_build_object('nome', f.nome, 'valores', f.valores, 'regras', f.regras) ORDER BY f.nome), '[]') "
+            "   FROM filtros_da_pessoa f WHERE f.usuario = u.nome AND f.removido_em IS NULL) "
             "FROM usuarios u WHERE u.empresa_id = %s ORDER BY u.desativado_em IS NOT NULL, u.nome",
             (empresa.id,)).fetchall()
         pessoas = [
             {"usuario": nome, "nome": apelido, "criada_em": criada.isoformat(), "ativa": not desativada,
-             "ve_tudo": ve_tudo, "papeis": papeis, "filtros": [filtro._asdict() for filtro in empresas.filtros_de(conexao, nome)]}
-            for nome, apelido, criada, desativada, ve_tudo, papeis in contas]
+             "ve_tudo": ve_tudo, "papeis": papeis, "filtros": filtros_dela}
+            for nome, apelido, criada, desativada, ve_tudo, papeis, filtros_dela in contas]
         convites = conexao.execute(
             "SELECT expira_em FROM convites WHERE empresa_id = %s AND usado_em IS NULL "
             "AND expira_em > now() ORDER BY expira_em", (empresa.id,)).fetchall()

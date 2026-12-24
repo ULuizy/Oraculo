@@ -5,14 +5,9 @@ entao o login de administrador nao entra no chat, e o do chat nao entra na admin
 Administrador so nasce no PC, com o codigo (usuarios.bat superusuario).
 """
 
-from functools import cache
+from functools import partial
 
 from app.nucleo import armazem, usuarios
-
-
-@cache
-def _hash_de_ninguem():
-    return usuarios.hash_da_senha("ninguem")
 
 
 def hash_guardado(email):
@@ -23,14 +18,14 @@ def hash_guardado(email):
     return linha[0] if linha else None
 
 
-def conferir(email, senha):
-    """O hash, se e-mail e senha conferem; senao, None.
+def _gravar(email, antigo, novo):
+    with armazem.conexao() as conexao:
+        conexao.execute("UPDATE administradores SET senha_hash = %s WHERE email = %s AND senha_hash = %s", (novo, email, antigo))
 
-    Demora o mesmo quando o e-mail nao existe: o tempo nao pode contar quem e administrador.
-    """
-    guardado = hash_guardado(email)
-    confere = usuarios.senha_confere(senha, guardado or _hash_de_ninguem())
-    return guardado if guardado and confere else None
+
+def conferir(email, senha):
+    """O hash, se e-mail e senha conferem; senao, None."""
+    return usuarios.conferir_e_fortalecer(senha, hash_guardado(email), partial(_gravar, email))
 
 
 def trocar_senha(email, atual, nova):

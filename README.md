@@ -59,8 +59,10 @@ npm install
 npm run build
 ```
 
-1. Dê acesso a alguém pela tela de administração (`/admin`, em **Contas** ou **Convites**) ou por aqui:
-   - `usuarios.bat convite "Nome da Empresa"`: a empresa clica em **Criar conta** na tela e escolhe
+1. A empresa se cadastra sozinha: na tela de entrada, **Cadastrar minha empresa** (nome, e-mail e senha, sem convite;
+   até 10 empresas novas por hora). **O link é público: quem o tiver pode criar conta e usar a IA deste PC**, mas nunca vê dados
+   de outra empresa. O e-mail não é confirmado. Você também pode dar acesso por `/admin` (**Contas** ou **Convites**) ou por aqui:
+   - `usuarios.bat convite "Nome da Empresa"`: a pessoa clica em **Tenho um convite** na tela e escolhe
      e-mail e senha (10 caracteres ou mais). Cada convite serve para uma conta e vale 7 dias.
    - `usuarios.bat criar ana@empresa.com "Nome da Empresa"`: você cria; a senha aparece **uma vez**.
 
@@ -78,6 +80,9 @@ npm run build
 3. Para abrir de fora, encaminhe a porta 8050 no túnel. No VS Code: aba **Portas** >
    **Encaminhar uma porta** > `8050`; depois clique com o botão direito > **Visibilidade da
    porta** > **Pública**. Envie o endereço `https://...` gerado.
+
+A senha sai do navegador já cifrada, num token que serve uma vez só: nem o túnel nem a aba Rede do navegador a mostram.
+Por isso, de fora, só funciona pelo endereço `https`.
 
 O servidor só atende o próprio PC: de fora, o caminho é o túnel. Cada usuário tem a própria
 memória. Uma pergunta é respondida por vez; as outras esperam na fila.
@@ -157,17 +162,18 @@ ordenam, páginas, ações em várias linhas de uma vez e tema claro ou escuro (
 
 | Seção | O que dá para fazer |
 |---|---|
-| Contas | criar (sempre conta Empresa), mudar nome e e-mail, gerar senha, dar ou tirar o papel Empresa, desativar, reativar e apagar |
-| Empresas | cadastrar, renomear, desativar e editar o núcleo da IA (alma e anotações) de cada uma |
-| Convites | criar e ver se já foi usado ou venceu (o código só aparece ao criar) |
-| Memórias | ver, incluir, trocar e esquecer o que o Oráculo aprendeu com cada conta |
-| Filtros e bancos | só ver; quem muda é a empresa. Endereço e senha do banco não aparecem |
-| Administradores | só ver; criar e tirar é neste PC, com o código (abaixo) |
+| Contas | criar (sempre conta Empresa), mudar nome, e-mail e senha, dar ou tirar o papel Empresa, desativar, reativar e apagar |
+| Empresas | cadastrar, renomear, desativar, apagar (com tudo o que é dela) e editar o núcleo da IA (alma e anotações) de cada uma |
+| Convites | criar, apagar e ver se já foi usado ou venceu (o código só aparece ao criar) |
+| Memórias | ver, incluir, trocar, esquecer e apagar o que o Oráculo aprendeu com cada conta |
+| Filtros e bancos | ver e apagar; quem cria e muda é a empresa. Endereço e senha do banco não aparecem |
+| Administradores | ver, mudar a senha dos outros e apagar (nunca a própria conta); criar é neste PC, com o código (abaixo) |
 
 **Regras**
-- **Apagar: só uma conta inteira e só pela tela.** O administrador apaga qualquer uma (menos as que têm o papel
-  Empresa: tire o papel antes); a empresa, as dos funcionários dela. É preciso digitar o e-mail, e não tem
-  volta. Para só tirar o acesso, desative: nada se perde.
+- **Apagar:** o administrador apaga qualquer registro, um ou vários de uma vez: a tela diz o que some junto e pede para escrever
+  "apagar". A empresa apaga só as contas dos funcionários dela, digitando o e-mail. **Não tem volta.** Para só tirar o acesso,
+  desative: nada se perde. Apagar uma empresa ou um banco conectado nunca toca no banco de dados da empresa em si.
+- **Senha:** o administrador muda a de qualquer um, escolhendo ou sorteando. Pode valer de vez ou só até a pessoa criar a dela.
 - Cada pessoa muda a **própria** conta: nome de exibição, e-mail e senha.
 - A conta **Empresa** cuida só dos funcionários dela (veja a seção seguinte).
 - Pela tela ou pelo chat ninguém vira administrador.
@@ -212,7 +218,7 @@ da empresa continuam escondidas.
 
 ## Empresas e funcionários
 
-Toda conta criada por convite ou pelo `usuarios.bat` é uma conta **Empresa**. É de dentro dela que
+Toda conta criada na tela de entrada, no `/admin` ou pelo `usuarios.bat` é uma conta **Empresa** (menos a do convite que a própria empresa manda, que é de funcionário). É de dentro dela que
 se criam as contas dos funcionários.
 
 Cada empresa tem o próprio banco, as próprias contas e o próprio núcleo (alma e

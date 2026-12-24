@@ -2,6 +2,7 @@
 
 import contextlib
 import getpass
+import hashlib
 import io
 import unittest
 from unittest import mock
@@ -99,12 +100,13 @@ class TestaMemoriaNoBanco(unittest.TestCase):
                 ("usuarios", "lower(usuario_windows) = 'x'"), ("usuarios", "senha_gerada_por = 'x'"),
                 ("papeis", "lower(usuario) = 'x' AND revogado_em IS NULL"), ("lembrancas", "lower(usuario) = 'x'"),
                 ("lembrancas", "usuario = 'x' ORDER BY id"), ("lembrancas", "usuario = 'x' AND esquecida_em IS NULL"),
-                ("empresas", "lower(nome) = 'x'"), ("convites", "codigo_hash = 'x'"), ("convites", "usado_por = 'x'"),
+                ("empresas", "lower(nome) = 'x'"), ("empresas", "criada_em > now()"), ("convites", "codigo_hash = 'x'"), ("convites", "id = 1"), ("convites", "usado_por = 'x'"),
                 ("convites", "empresa_id = 1 AND expira_em > now()"), ("convites", "true ORDER BY expira_em DESC LIMIT 50"),
                 ("filtros_da_pessoa", "usuario = 'x'"), ("filtros_da_pessoa", "usuario = 'x' AND removido_em IS NULL"),
                 ("administradores", "email = 'x'"), ("administradores", "email ILIKE '%abc%'"), ("empresas", "nome ILIKE '%abc%'"),
                 ("usuarios", "nome ILIKE '%abc%' OR apelido ILIKE '%abc%'"), ("convites", "usado_por ILIKE '%abc%'"),
                 ("lembrancas", "texto ILIKE '%abc%' OR usuario ILIKE '%abc%'"), ("filtros_da_pessoa", "usuario ILIKE '%abc%' OR nome ILIKE '%abc%'"),
+                ("lembrancas", "true ORDER BY criada_em DESC, id DESC LIMIT 50"), ("conexoes", "true ORDER BY conectada_em DESC, id DESC LIMIT 50"),
                 ("conexoes", "empresa_id = 1 AND desconectada_em IS NULL"), ("conexoes", "empresa_id = 1 ORDER BY id DESC LIMIT 1"),
             ):
                 plano = str(conexao.execute(f"EXPLAIN SELECT * FROM {tabela} WHERE {busca}").fetchall())
@@ -117,12 +119,12 @@ class TestaMemoriaNoBanco(unittest.TestCase):
         for nome, ruim in (("bia@exemplo.com", "curta"), ("bia", senha), ("a@b", senha),
                            ("bia@exemplo.com", "minha bia querida")):
             with self.subTest(nome=nome, senha=ruim), self.assertRaises(usuarios.ContaRecusada):
-                usuarios.cadastrar(nome, ruim, convite)
-        usuarios.cadastrar("Bia@Exemplo.com", senha, convite)
+                usuarios.cadastrar_com_convite(nome, ruim, convite)
+        usuarios.cadastrar_com_convite("Bia@Exemplo.com", senha, convite)
         self.assertTrue(usuarios.conferir("bia@exemplo.com", senha))
         self.assertIsNone(usuarios.conferir("bia@exemplo.com", senha + "x"))
         with self.assertRaisesRegex(usuarios.ContaRecusada, "Convite"):
-            usuarios.cadastrar("caio@exemplo.com", senha, convite)
+            usuarios.cadastrar_com_convite("caio@exemplo.com", senha, convite)
 
     def test_a_pessoa_troca_a_propria_senha(self):
         antiga = criar_conta("Fabio@exemplo.com")
@@ -151,6 +153,29 @@ class TestaMemoriaNoBanco(unittest.TestCase):
             with self.subTest(sql=sql), self.assertRaises(psycopg.Error):
                 with armazem.conectar(BANCO_DE_TESTE, armazem.USUARIO, armazem.SENHA) as aberta:
                     aberta.execute(sql)
+
+    def test_hash_de_um_jeito_antigo_e_trocado_no_primeiro_login(self):
+        senha, sal = "senha antiga longa", b"0" * 16
+        antigos = hashlib.sha256(senha.encode()).hexdigest(), f"{sal.hex()}${hashlib.scrypt(senha.encode(), salt=sal, n=2**14, r=8, p=1).hex()}"
+        for n, antigo in enumerate(antigos):
+            conta, chefe = f"velha{n}@x.com", f"chefe{n}@x.com"
+            cadastro._executar("INSERT INTO usuarios (nome, senha_hash) VALUES (%s, %s)", (conta, antigo))
+            cadastro._executar("INSERT INTO administradores (email, senha_hash) VALUES (%s, %s)", (chefe, antigo))
+            for modulo, nome in ((usuarios, conta), (administradores, chefe)):
+                with self.subTest(nome=nome):
+                    self.assertIsNone(modulo.conferir(nome, "errada"))
+                    self.assertEqual(modulo.hash_guardado(nome), antigo)
+                    novo = modulo.conferir(nome, senha)
+                    self.assertTrue(novo.startswith("v2$"))
+                    self.assertEqual((modulo.hash_guardado(nome), modulo.conferir(nome, senha)), (novo, novo))
+
+    def test_conta_que_nao_existe_faz_a_mesma_conta_de_hash(self):
+        criar_conta("existe@x.com")
+        for nome in ("existe@x.com", "nao-existe@x.com"):
+            usuarios.conferir(nome, "aquecer")
+            with self.subTest(nome=nome), mock.patch.object(usuarios, "_derivar", wraps=usuarios._derivar) as derivar:
+                self.assertIsNone(usuarios.conferir(nome, "errada"))
+                self.assertEqual([chamada.args[2] for chamada in derivar.call_args_list], [usuarios.VOLTAS])
 
     def test_unir_junta_conta_memoria_e_papeis(self):
         email = "luiz@exemplo.com"
@@ -194,8 +219,8 @@ class TestaMemoriaNoBanco(unittest.TestCase):
         convite = cadastro.convidar("Empresa de teste")
         for nome in ("duda@exemplo.com", "dono@exemplo.com"):
             with self.subTest(nome=nome), self.assertRaisesRegex(usuarios.ContaRecusada, "já tem conta"):
-                usuarios.cadastrar(nome, "uma senha bem longa", convite)
-        usuarios.cadastrar("eva@exemplo.com", "uma senha bem longa", convite)  # convite nao gasto
+                usuarios.cadastrar_com_convite(nome, "uma senha bem longa", convite)
+        usuarios.cadastrar_com_convite("eva@exemplo.com", "uma senha bem longa", convite)  # convite nao gasto
 
     def test_o_oraculo_descobre_quem_fala_olhando_o_proprio_banco(self):
         criar_conta("rui@exemplo.com")
@@ -294,7 +319,7 @@ class TestaMemoriaNoBanco(unittest.TestCase):
         with self.assertRaisesRegex(usuarios.ContaRecusada, "já tem conta"):
             usuarios.mudar_email("dois@exemplo.com", "chefia@exemplo.com")
         with self.assertRaisesRegex(usuarios.ContaRecusada, "já tem conta"):
-            usuarios.cadastrar("chefia@exemplo.com", "uma senha bem longa", cadastro.convidar("Empresa de teste"))
+            usuarios.cadastrar_com_convite("chefia@exemplo.com", "uma senha bem longa", cadastro.convidar("Empresa de teste"))
         self.assertFalse(cadastro.vincular("chefia@exemplo.com"))
 
     def test_conta_criada_no_pc_e_de_uma_empresa_so_dela_e_sem_banco(self):
@@ -305,7 +330,7 @@ class TestaMemoriaNoBanco(unittest.TestCase):
             self._no_prompt("convite", "999")
         self._no_prompt("criar", "loja@exemplo.com", "Loja", "Nova")
         self.assertFalse(self.pediu_codigo)
-        usuarios.cadastrar("socia@exemplo.com", "uma senha bem longa", cadastro.convidar("loja nova"))
+        usuarios.cadastrar_com_convite("socia@exemplo.com", "uma senha bem longa", cadastro.convidar("loja nova"))
         for email in ("loja@exemplo.com", "socia@exemplo.com"):
             with self.subTest(email=email), armazem.como(email):
                 self.assertEqual((armazem.papeis(), empresas.atual().nome), (["empresa"], "Loja Nova"))

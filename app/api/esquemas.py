@@ -2,21 +2,26 @@
 
 from pydantic import BaseModel, Field
 
+from app.api.selo import Selada
 from app.nucleo.conexoes import Pedido
 
 
 class Entrada(BaseModel):
     nome: str = ""  # o e-mail (ou o nome, nas contas antigas)
-    senha: str = ""
+    senha: Selada = ""
 
 
-class Cadastro(Entrada):
-    convite: str = ""
+class CadastroComConvite(Entrada):
+    convite: Selada
+
+
+class CadastroDeEmpresa(Entrada):
+    empresa: str
 
 
 class TrocaDeSenha(BaseModel):
-    atual: str = ""
-    nova: str = ""
+    atual: Selada = ""
+    nova: Selada = ""
 
 
 class Pergunta(BaseModel):
@@ -63,7 +68,7 @@ class BancoParaTestar(BaseModel):
     porta: int
     banco: str = ""
     usuario: str
-    senha: str = Field("", repr=False)  # vazia: a que ja esta guardada
+    senha: Selada = ""  # vazia: a que ja esta guardada
     certificado: str = ""
 
     def pedido(self):
@@ -74,23 +79,31 @@ class BancoParaConectar(BancoParaTestar):
     schemas: list[str]
 
 
-class Listagem(BaseModel):
-    secao: str
-    busca: str = Field("", max_length=200)
-    filtros: dict[str, str] = {}
-    ordem: str = ""  # o nome da coluna; "-" na frente: do maior para o menor
-    pagina: int = Field(1, ge=1, le=1_000_000)
+# A administracao: em qual registro mexer vem no endereco; aqui, so o que muda
 
 
-class Registro(BaseModel):
-    secao: str
-    id: str
-
-
-class AcaoEmVarios(BaseModel):
-    secao: str
-    acao: str
+class Nomes(BaseModel):
     ids: list[str] = Field(min_length=1, max_length=50)  # uma pagina
+
+
+class Numeros(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=50)
+
+
+class AcaoEmContas(Nomes):
+    acao: str
+
+
+class AcaoEmNumeros(Numeros):
+    acao: str
+
+
+class NomesParaApagar(Nomes):
+    confirmacao: str
+
+
+class NumerosParaApagar(Numeros):
+    confirmacao: str
 
 
 class ContaNova(BaseModel):
@@ -98,18 +111,25 @@ class ContaNova(BaseModel):
     empresa: int
 
 
-class ContaEditada(Conta):
+class ContaEditada(BaseModel):
     nome: str = ""
     email: str
     papel_empresa: bool
     ativa: bool
 
 
-class EmpresaEditada(BaseModel):
-    id: int | None = None  # sem numero: empresa nova
+class SenhaDeOutro(BaseModel):
+    nova: Selada = ""  # vazia: o Oraculo sorteia uma
+    provisoria: bool = True  # so para as contas do chat
+
+
+class EmpresaNova(BaseModel):
     nome: str
-    ativa: bool = True
-    alma: str = ""
+
+
+class EmpresaEditada(EmpresaNova):
+    ativa: bool
+    alma: str
     anotacoes: str = ""
 
 
@@ -118,7 +138,9 @@ class ConviteNovo(BaseModel):
 
 
 class MemoriaEditada(BaseModel):
-    id: int | None = None  # sem numero: memoria nova
-    conta: str = ""
-    tipo: str = "fato"
     texto: str
+
+
+class MemoriaNova(MemoriaEditada):
+    conta: str
+    tipo: str = "fato"

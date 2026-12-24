@@ -30,6 +30,7 @@ from app.nucleo.conectores import TIPOS
 from scripts import preparar_banco, preparar_memoria
 from scripts import usuarios as cadastro
 from testes import postgres_temporario
+from testes.navegador import corpo_selado
 from testes.postgres_temporario import HOST, LEITOR, SENHA_DO_LEITOR, VARIAVEL
 from testes.test_seguranca import criar_conta
 
@@ -387,7 +388,7 @@ class TestaEmpresas(ComDuasEmpresas):
         self.recusado(BETO, "SELECT * FROM metas")  # o mesmo nome de filtro, em outra pessoa, nao mudou
         self.assertEqual(self.ler(BETO, "SELECT id FROM leads"), [(1,)])
         pessoas = {p["usuario"]: p["filtros"] for p in self._como(ANA, gestao.painel)["pessoas"]}
-        self.assertEqual((pessoas[BETO][0]["nome"], pessoas[BETO][0]["valores"]), ("vendedor", ("1",)))
+        self.assertEqual((pessoas[BETO][0]["nome"], pessoas[BETO][0]["valores"]), ("vendedor", ["1"]))
         self.assertEqual(pessoas[CIDA][0]["regras"], {"public.leads": "vendedor_id", "public.metas": None})
         alcance = self._como(ANA, gestao.alcance, [vendedor(regras={"public.leads": "vendedor_id", "public.metas": None})])
         self.assertIn("public.leads", alcance["filtradas"])
@@ -532,7 +533,7 @@ class TestaEmpresas(ComDuasEmpresas):
 
     def test_o_gestor_cuida_das_contas_da_empresa(self):
         convite = self._como(ANA, gestao.convidar)
-        usuarios.cadastrar("nova@a.com", SENHA.replace("longa", "comprida"), convite)
+        usuarios.cadastrar_com_convite("nova@a.com", SENHA.replace("longa", "comprida"), convite)
         painel = self._como(ANA, gestao.painel)
         nova = next(p for p in painel["pessoas"] if p["usuario"] == "nova@a.com")
         self.assertEqual((nova["ve_tudo"], nova["filtros"], nova["papeis"]), (False, [], []))
@@ -672,8 +673,8 @@ class TestaPelaTela(ComDuasEmpresas):
             return json.dumps({"tabelas": ["leads", "metas"]})
         return json.dumps({"consultas": [self.sql]})
 
-    def pedir(self, caminho, corpo, cookie=""):
-        pedido = urllib.request.Request(self.endereco + caminho, data=json.dumps(corpo).encode(),
+    def pedir(self, caminho, corpo=None, cookie=""):
+        pedido = urllib.request.Request(self.endereco + caminho, data=None if corpo is None else json.dumps(corpo_selado(corpo)).encode(),
                                         headers={"Content-Type": "application/json", "Cookie": cookie})
         try:
             with urllib.request.urlopen(pedido, timeout=10) as resposta:
@@ -709,10 +710,10 @@ class TestaPelaTela(ComDuasEmpresas):
         self.assertEqual(self.ler(ANA, "SELECT count(*) FROM leads"), [(3,)])
 
     def test_so_o_gestor_entra_na_pagina_da_empresa_e_a_memoria_continua_fechada(self):
-        rotas = {"": {}, "/convite": {}, "/funcionario": {"usuario": "x@a.com"}, "/estrutura": {}, "/alcance": {"filtros": []},
+        rotas = {"": None, "/convite": {}, "/funcionario": {"usuario": "x@a.com"}, "/estrutura": None, "/alcance": {"filtros": []},
                  "/mudar": {"usuario": CIDA, "campo": "nome", "valor": "X"}, "/gestor": {"usuario": BETO, "ligar": True},
                  "/situacao": {"usuario": CIDA, "ligar": False}, "/acesso": {"usuario": BETO, "ve_tudo": True},
-                 "/banco": {}, "/banco/ip": {}, "/banco/desconectar": {}, "/banco/testar": self.pedido(BANCO_A)._asdict(),
+                 "/banco": None, "/banco/ip": None, "/banco/desconectar": {}, "/banco/testar": self.pedido(BANCO_A)._asdict(),
                  "/banco/conectar": {**self.pedido(BANCO_A)._asdict(), "schemas": ["public"]}}
         cookie = self.entrar(BETO)
         for caminho, corpo in rotas.items():
@@ -722,7 +723,7 @@ class TestaPelaTela(ComDuasEmpresas):
         gestora = self.entrar(ANA)
         with armazem.como(BETO):
             armazem.mudar(novas=[("fato", "segredo do Beto")])
-        self.assertNotIn("segredo do Beto", self.pedir("/ia", {"usuario": BETO}, gestora)[1])
+        self.assertNotIn("segredo do Beto", self.pedir(f"/ia?usuario={BETO}", cookie=gestora)[1])
         for caminho, corpo in (("/situacao", {"usuario": ZULU, "ligar": False}), ("/acesso", {"usuario": ZULU, "ve_tudo": True}),
                                ("/gestor", {"usuario": ZULU, "ligar": True}), ("/mudar", {"usuario": ZULU, "campo": "nome", "valor": "X"})):
             with self.subTest("outra empresa", caminho=caminho):
@@ -748,7 +749,7 @@ class TestaPelaTela(ComDuasEmpresas):
         self.assertEqual((status, "recusou a entrada" in json.loads(texto)["erro"]), (400, True))
         status, texto, _ = self.pedir("/empresa/banco/conectar", {**dados, "schemas": ["public"]}, cookie)
         self.assertEqual((status, json.loads(texto)["acessos_recomecaram"]), (200, False), texto)
-        texto = self.pedir("/empresa/banco", {}, cookie)[1]
+        texto = self.pedir("/empresa/banco", cookie=cookie)[1]
         self.assertEqual(json.loads(texto)["conexao"]["schemas"], ["public"])
         self.assertNotIn(SENHA_DO_LEITOR, texto)
         self.assertIn("lead3-B", self.pedir("/perguntar", {"pergunta": "leads?"}, cookie)[1])
@@ -774,12 +775,12 @@ class TestaPelaTela(ComDuasEmpresas):
         status, texto, cabecalhos = self.pedir("/entrar", {"nome": "esqueceu@a.com", "senha": provisoria})
         self.assertEqual((status, json.loads(texto)["senha_provisoria"]["por"]), (200, ANA))  # a pessoa ve quem gerou
         cookie = cabecalhos["Set-Cookie"].split(";")[0]
-        for caminho, corpo in (("/perguntar", {"pergunta": "leads?"}), ("/ia", {}), ("/empresa", {})):
+        for caminho, corpo in (("/perguntar", {"pergunta": "leads?"}), ("/ia", None), ("/empresa", None)):
             with self.subTest(caminho=caminho):  # nem conversa nem memoria com a provisoria
                 self.assertEqual(self.pedir(caminho, corpo, cookie)[0], 403)
         self.assertEqual(self.pedir("/senha", {"atual": provisoria, "nova": provisoria}, cookie)[0], 400)
         self.assertEqual(self.pedir("/senha", {"atual": provisoria, "nova": SENHA}, cookie)[0], 200)
-        self.assertEqual(self.pedir("/ia", {}, cookie)[0], 200)
+        self.assertEqual(self.pedir("/ia", cookie=cookie)[0], 200)
         self.assertIsNone(json.loads(self.pedir("/entrar", {"nome": "esqueceu@a.com", "senha": SENHA})[1])["senha_provisoria"])
         self.assertEqual(self.pedir("/empresa/mudar", {"usuario": "esqueceu@a.com", "campo": "senha"}, gestora)[0], 400)
         for caminho in ("/empresa/senha", "/empresa/apagar"):
@@ -789,7 +790,7 @@ class TestaPelaTela(ComDuasEmpresas):
                 self.assertEqual(self.pedir(caminho, corpo, self.entrar(BETO))[0], 403)
         self.assertEqual(self.pedir("/empresa/apagar", {"usuario": "esqueceu@a.com", "confirmacao": "x"}, gestora)[0], 400)
         self.assertEqual(self.pedir("/empresa/apagar", {"usuario": "esqueceu@a.com", "confirmacao": "esqueceu@a.com"}, gestora)[0], 200)
-        self.assertEqual(self.pedir("/ia", {}, cookie)[0], 401)  # caiu na hora
+        self.assertEqual(self.pedir("/ia", cookie=cookie)[0], 401)  # caiu na hora
 
 
 if __name__ == "__main__":
