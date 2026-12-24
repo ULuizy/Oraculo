@@ -13,8 +13,8 @@ banco sempre que a pergunta pedir dados da empresa**.
 **Objetivo do produto (dito pelo usuário em 22/12/2026: "nunca esqueça disso"):** empresas conectam o
 próprio banco de dados de forma fácil, escolhem IA local ou na nuvem (como o GPT) e consultam seus
 dados conversando. Toda decisão deve aproximar disso. **Os 4 objetivos e
-o andamento de cada um estão em `app/OBJETIVOS.md`: leia antes de mudar algo grande e atualize o status.** Ainda faltam: IA na nuvem
-(**próxima tarefa**; hoje só Ollama; terá as duas opções) e a camada semântica por empresa.
+o andamento de cada um estão em `app/OBJETIVOS.md`: leia antes de mudar algo grande e atualize o status.** IA na nuvem (GPT, Claude,
+Gemini, Grok e DeepSeek) feita em 23/12/2026, ainda não testada com um token de verdade. Falta a camada semântica por empresa.
 Fase atual: protótipo no PC, no terminal e na web (FastAPI + Vue 3). Depois: servidor na nuvem.
 
 ## Como me ajudar
@@ -36,14 +36,15 @@ Fase atual: protótipo no PC, no terminal e na web (FastAPI + Vue 3). Depois: se
 ## Estrutura
 ```
 app/config.py
-app/nucleo/    chat.py (fluxo), decisao.py (o que consultar), modelo.py (LLM), banco.py (o Acesso de cada pessoa),
+app/nucleo/    chat.py (fluxo), decisao.py (o que consultar), modelo.py (LLM: a local e a troca pela da nuvem),
+               provedores/ (um arquivo por IA da nuvem), inteligencias.py (qual IA cada empresa usa), banco.py (o Acesso de cada pessoa),
                conectores/ (um arquivo por tipo de banco; rede.py: endereço e SSL; por_conector.py), conexoes.py, cofre.py, internet.py, memoria.py, armazem.py,
                usuarios.py (login do chat), administradores.py (login do /admin), contas.py (/usuario), permissoes.py,
                secoes.py (o que o /admin lista e abre), administracao.py (o que ele muda), servicos.py,
                atendimento.py (porta única para o chat), empresas.py, gestao.py (o que o gestor faz),
                validador.py, filtros.py
 app/terminal/  conversa.py (laço e comandos), janela.py, tela.py, monitor.py, area_de_transferencia.py
-app/api/       aplicacao.py (monta o FastAPI), rotas/ (conta, conversa, ia, administracao, empresa, banco), sessoes.py, sessoes_do_administrador.py,
+app/api/       aplicacao.py (monta o FastAPI), rotas/ (conta, conversa, ia, administracao, empresa, banco, inteligencia), sessoes.py, sessoes_do_administrador.py,
                esquemas.py (Pydantic), selo.py (senha cifrada), transmissao.py (resposta aos poucos), protecao.py (CSP, limites)
                nucleo não importa terminal nem api
 conector/  o Conector, que a empresa instala ao lado do banco dela (conector.py: a porta; bancos.py: cada tipo; requirements.txt, Dockerfile, LEIA-ME.md); a tela entrega em .zip
@@ -51,7 +52,7 @@ oraculo/   ALMA.md (personalidade; ALMA_PADRAO.md é o modelo das empresas novas
            MEMORIA.md (anotações à mão; pessoal, fora do repositório)
 scripts/   instalar.py, preparar_banco.py (cluster e segredos do .env),
            preparar_memoria.py (banco "oraculo"), usuarios.py, empresas.py
-testes/    test_fluxo.py, test_api.py, test_seguranca.py, test_empresas.py, test_administracao.py, test_conector.py, test_mysql.py, test_rede.py,
+testes/    test_fluxo.py, test_api.py, test_seguranca.py, test_empresas.py, test_administracao.py, test_conector.py, test_nuvem.py, test_mysql.py, test_rede.py,
            postgres_temporario.py (cluster com SSL só dos testes), conector_ligado.py (o Conector com HTTPS nos testes), avaliar_modelo.py
 dados/     cluster pg/, cópias, certificados/   (sensível)
 postgres/  PostgreSQL 15.20 portátil        .venv/  bibliotecas
@@ -197,7 +198,7 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
   - Mudanças: funções `admin_*` (`SECURITY DEFINER`), que recebem quem pede e conferem no banco (`conferir_administrador`).
     Conta criada aqui é sempre Empresa. Convites, filtros, bancos e administradores: nunca mostrar código, hash, endereço ou senha.
   - **O administrador apaga qualquer registro e muda a senha de qualquer um (pedido do usuário, 23/12/2026):** `POST /SECAO/apagar` (um ou
-    vários; a pessoa escreve "apagar") chama `admin_apagar`, que vale para as 7 seções. Empresa leva contas, convites, conexão, linhas das tabelas
+    vários; a pessoa escreve "apagar") chama `admin_apagar`, que vale para as 8 seções. Empresa leva contas, convites, conexão, linhas das tabelas
     antigas e a pasta `oraculo/empresas/ID` (os arquivos da primeira ficam: são os do projeto). Apagar banco zera filtros e `ve_tudo` da empresa
     (`recomecar_acessos`): sem a última conexão, `conectar_banco` não saberia que o banco é outro. Senha: `/contas/ID/senha` e `/administradores/ID/senha`,
     escolhida ou sorteada, provisória ou não. Ninguém apaga a própria conta de administrador, e a própria senha pede a atual.
@@ -274,9 +275,30 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
   `auditoria` antiga ficou, sem uso e sem acesso do app: só apagar se ele pedir.
 - Mudou o acesso: `sessoes.recomecar_conversas_de` esvazia o histórico, que tinha dados antigos.
 - Migração feita no banco real em 23/12/2026; cópia de antes em `dados/oraculo_antes_das_empresas_*.sql`.
-- Testes (23/12/2026): 216 no servidor, mais 6 do `test_mysql.py` (passaram no MySQL 8.4 e no MariaDB 11.4 de verdade), e 11 na tela, num PostgreSQL temporário com SSL; a aba Banco de dados foi
+- Testes (23/12/2026): 240 no servidor, mais 6 do `test_mysql.py` (passaram no MySQL 8.4 e no MariaDB 11.4 de verdade), e 13 na tela, num PostgreSQL temporário com SSL; a aba Banco de dados foi
   percorrida no Chrome com modelo de mentira (computador e 360 px). A administração também, clara, escura e em 360 px. **Não testado:** SQL Server de verdade
   (só a recusa sem SSL, o validador e a forma do SQL), provedor na internet, modelo real com schemas, celular de verdade.
+
+## IA na nuvem (feita em 23/12/2026, pedido do usuário: "cada empresa coloca um token e escolhe o modelo disponível")
+- Página Empresa, aba Inteligência artificial: provedor, token, "Ver modelos disponíveis" (lista vinda do provedor), aceite e "Usar este modelo".
+  Sem linha na tabela `inteligencias`, a empresa usa a IA local. O token vai no cofre, preso à empresa, e nunca volta para a tela nem aparece no `/admin`.
+- `modelo.usar(ia)` troca quem responde só naquela linha de execução; o resto do programa chama `modelo.perguntar` e `escolher_ferramentas` como antes.
+  Esquecer de usar = IA local (nada sai do servidor). **Falha da nuvem nunca cai na local calada**: a pessoa vê o motivo.
+- **Integração modular (pedido do usuário, 23/12/2026):** `provedores/base.py` é o contrato (classe `Provedor`), `erros.py` traduz as falhas pelo código HTTP,
+  `formato.py` monta e confere o JSON, `familia_openai.py` atende quem fala o formato da OpenAI (GPT, Grok, DeepSeek). **Só os mais famosos (pedido do usuário):** o OpenRouter foi feito e retirado no mesmo dia. Provedor novo: um arquivo que
+  herda de uma das duas classes, em `PROVEDORES`; a tela e o `/admin` se montam sozinhos, e o `test_nuvem.py` cobra a lista de modelos dele.
+- Biblioteca: a oficial ou, se a documentação do provedor ensina a usar a da OpenAI, essa.
+  Importada só no primeiro uso (a da Anthropic leva 3 s). O modo do Gemini compatível com a OpenAI é beta: não usar.
+- `cuidado` na classe: o que a empresa lê antes de escolher (DeepSeek guarda dados na China; Gemini gratuito usa o conteúdo).
+- JSON fora do formato é pedido de novo uma vez. Grok e Gemini respondem 400, e não 401, para token errado (visto nos servidores deles em 23/12/2026).
+- Claude: chave da organização inteira dá 400 ("not scoped to a workspace"); a mensagem pede uma de um workspace. Login do Claude Code, Admin API key e token da Groq no Grok (o usuário confundiu os dois): `nao_servem`.
+- Não mandar `temperature` nem opções de "pensar": modelos novos recusam, e cada um tem as suas. O esquema JSON vai sem `maxItems` (`esquema_estrito`).
+  Na família OpenAI, `store=False`. A lista da OpenAI não diz para que serve cada modelo: `gpt.CONVERSA` e `OUTRO_USO` filtram pelo nome, e o teste antes de guardar pega o resto.
+- Na nuvem, uma pergunta por vez em cada sessão (`Sessao.vez`), sem a fila da placa de vídeo. Conversa enviada: até `modelo.CONTEXTO_NA_NUVEM` tokens.
+- Trocar de IA recomeça as conversas: o que foi dito à IA local não vai para o provedor. O topo do chat mostra o modelo que responde, também o local (evento `ia`).
+- **O Oráculo sempre sabe qual modelo responde, na nuvem ou local (pedido do usuário, 23/12/2026):** `modelo.apresentacao()` entra em `memoria.contexto()`,
+  em toda resposta; sozinho, um modelo chuta o próprio nome. O nome vem de um lugar só (`modelo.quem_responde`). **Não testado com modelo real.**
+- **Não testado:** uma resposta de provedor de verdade (só o de mentira, com as bibliotecas de verdade, e a recusa de um token inventado nos cinco), nem o acerto e o custo por pergunta.
 
 ## Internet (`app/internet.py`)
 - Com `/web pergunta`, ou quando a LLM pede (`decisao.py`), também junto com o banco. O texto da busca
@@ -338,7 +360,7 @@ apagaria (já sumiu com a resposta no modo quieto; há teste em `test_fluxo.py` 
 ## Segurança (não afrouxar sem o usuário pedir)
 - **Senha nunca sai do navegador em texto puro (pedido do usuário, 23/12/2026):** `src/selo.js` a cifra (ECDH P-256 + HKDF + AES-GCM, `crypto.subtle`) com a
   chave de `GET /api/chave`, num token que serve uma vez e por 2 minutos; `app/api/selo.py` abre antes das rotas (tipo `Selada`). `api.js` faz isso
-  sozinho com os campos `SECRETOS` (senha, atual, nova, convite): campo novo entra lá, em `testes/navegador.py` e como `Selada` no esquema. Texto puro é
+  sozinho com os campos `SECRETOS` (senha, atual, nova, convite, token): campo novo entra lá, em `testes/navegador.py` e como `Selada` no esquema. Texto puro é
   recusado; sem `crypto.subtle` (http que não seja este PC) a tela não envia. Não protege de quem trocar o JavaScript da página, nem de um PC invadido.
   As senhas sorteadas e o código de convite ainda voltam legíveis na resposta: é ali que aparecem, uma vez, para quem os criou.
 - Sessão: token sorteado num cookie `HttpOnly`, `SameSite=strict` e, pelo túnel, `Secure`. Não trocar por JWT no `localStorage`: qualquer script o leria.
@@ -425,10 +447,11 @@ mais depois do resultado; se pesar, é o primeiro lugar para cortar. `avaliar_mo
 (`CAMINHOS`, 19 perguntas) antes do SQL.
 
 ## Próximos passos
+O caminho até vender (etapas, decisão em aberto e piloto) está em `app/OBJETIVOS.md`: marque lá o que for concluído.
 1. Testar o chat com o modelo real; anotar perguntas que o usuário quer que funcionem.
 2. Rodar `testes.avaliar_modelo` com o `gemma4:12b` e o `qwen3:8b`.
 3. Descrever no `oraculo/BANCO.md` as tabelas que o modelo confundir.
-4. Instalar o Conector no servidor de homologação do usuário e testar. Testar o chat web pelo túnel. 5. **IA na nuvem (GPT e Claude) junto com a local: a próxima tarefa.** 6. Testar o SQL Server de verdade. 7. Camada semântica por empresa.
+4. Instalar o Conector no servidor de homologação do usuário e testar. Testar o chat web pelo túnel. 5. Testar a IA na nuvem com um token de verdade e medir acerto e custo. 6. Testar o SQL Server de verdade. 7. Camada semântica por empresa.
 
 ## Sobre este PC
 - O processador registra erro de hardware (WHEA 18) e o PC reinicia sozinho.

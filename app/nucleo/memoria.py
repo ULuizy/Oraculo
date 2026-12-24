@@ -184,7 +184,7 @@ def ja_conhece_a_pessoa():
 def contexto():
     """O que o modelo le antes de responder."""
     ativas = armazem.listar()
-    partes = [IDENTIDADE, f"Conta de quem fala com você: {conta_em_texto()}.",
+    partes = [IDENTIDADE, modelo.apresentacao(), f"Conta de quem fala com você: {conta_em_texto()}.",
               permissoes.descricao(), contas.PARA_O_MODELO, alma()]
     jeitos = [item.texto for item in _de_tipo(ativas, "jeito")]
     if jeitos:
@@ -244,6 +244,7 @@ Perguntas, cumprimentos e pedidos de consulta não são fatos: devolva as três 
 vazias. Não deduza nada. Nunca guarde senhas ou chaves.
 Os dados da conta (e-mail, nome de exibição, permissões) vêm da própria conta e só mudam
 pelo comando /usuario: nunca os guarde como fato, e pedido para mudá-los não é fato.
+Qual modelo de IA responde também não é fato: o programa já informa, e ele pode mudar.
 
 Lembranças atuais:
 {numeradas or "(nenhuma)"}"""

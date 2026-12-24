@@ -26,7 +26,7 @@ escrever nada antes. Se precisar de mais de uma, peça todas de uma vez.
 - Algo atual de fora da empresa, ou pedido para pesquisar: use {INTERNET}.
 - Pergunta que cruza os dois (faturamento em dólar de hoje): use as duas.
 - Conversa, opinião, ajuda para escrever, contas, conhecimento que não muda, data e hora,
-  perguntas sobre você, sobre esta conversa ou sobre a conta de quem fala: nenhuma.
+  perguntas sobre você (também qual IA ou modelo você usa), sobre esta conversa ou sobre a conta de quem fala: nenhuma.
 
 A conta de quem fala com você (não procure essa pessoa no banco):
 {memoria.conta_em_texto()}

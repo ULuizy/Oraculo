@@ -44,7 +44,7 @@ class TestaAdministracao(unittest.TestCase):
         cls.hash = usuarios.hash_da_senha(SENHA)
 
     def setUp(self):
-        for tabela in ("conexoes", "filtros_da_pessoa", "papeis", "lembrancas", "convites", "usuarios", "administradores", "empresas"):
+        for tabela in ("inteligencias", "conexoes", "filtros_da_pessoa", "papeis", "lembrancas", "convites", "usuarios", "administradores", "empresas"):
             cadastro._executar(f"DELETE FROM {tabela}")
         cadastro._executar("INSERT INTO administradores (email, senha_hash) VALUES (%s, %s)", (CHEFE, self.hash))
         self.a, self.b = (cadastro.empresa_da_conta(nome) for nome in ("Padaria 100%", "Oficina_B"))
@@ -379,6 +379,17 @@ class TestaAdministracao(unittest.TestCase):
     def _conectar(self, empresa):
         cadastro._executar("INSERT INTO conexoes (empresa_id, tipo, host, porta, banco, usuario, senha_cifrada, schemas) "
                            "VALUES (%s, 'postgresql', 'h', 1, 'x', 'x', 'cifrada', '{x}')", (empresa,))
+
+    def test_ve_as_ias_da_nuvem_sem_o_token_e_apaga(self):
+        with preparar_banco.conectar_admin(armazem.NOME_BANCO) as conexao:
+            conexao.execute("INSERT INTO inteligencias (empresa_id, provedor, modelo, token_cifrado) VALUES (%s, 'openai', 'gpt-x', 'segredo-cifrado'), "
+                            "(%s, 'anthropic', 'claude-x', 'segredo-cifrado')", (self.a, self.b))
+        linhas = self.lista("inteligencias")["linhas"]
+        self.assertEqual({(l["provedor"], l["modelo"]) for l in linhas}, {("GPT (OpenAI)", "gpt-x"), ("Claude (Anthropic)", "claude-x")})
+        self.assertNotIn("segredo", str(linhas) + str(self.ficha("inteligencias", self.a)))
+        self.assertEqual(self.apagar("inteligencias", self.a), {"apagados": 1})
+        self.assertEqual(self.apagar("empresas", self.b), {"apagados": 1})  # leva a IA dela junto
+        self.assertEqual(self.lista("inteligencias")["total"], 0)
 
     def test_apagar_banco_filtro_convite_e_memoria(self):
         for empresa in (self.a, self.b):

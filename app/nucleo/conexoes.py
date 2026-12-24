@@ -81,7 +81,8 @@ def resumo(empresa):
         "certificado_proprio": bool(conexao.certificado), "conectada_em": conexao.conectada_em.isoformat()}
 
 
-def _contar_tentativa(empresa):
+def contar_tentativa(empresa):
+    """Vale para o banco e para a IA: os dois saem deste servidor com um segredo digitado."""
     with _CONTANDO:
         recentes = [hora for hora in _tentativas.get(empresa, []) if hora > time.monotonic() - JANELA]
         if len(recentes) >= TENTATIVAS:
@@ -146,7 +147,7 @@ def _com_o_que_ja_existe(pedido, conexao):
 def _experimentar(empresa, pedido):
     """Abre o banco de verdade. Devolve (pedido completo, [(schema, tabelas)])."""
     conector, pedido = _conferir_campos(pedido)
-    _contar_tentativa(empresa)
+    contar_tentativa(empresa)
     pedido = _com_o_que_ja_existe(pedido, empresas.conexao_de(empresa))
     destino = Destino(pedido.host, pedido.porta, pedido.banco, pedido.usuario, pedido.senha, pedido.certificado)
     try:
@@ -165,13 +166,13 @@ def _experimentar(empresa, pedido):
 
 def testar(pedido):
     """Confere tudo sem guardar nada. Devolve os schemas que a empresa pode escolher."""
-    _, schemas = _experimentar(_minha_empresa(), pedido)
+    _, schemas = _experimentar(minha_empresa(), pedido)
     return {"schemas": [{"nome": nome, "tabelas": total} for nome, total in schemas]}
 
 
 def conectar(pedido, escolhidos):
     """Guarda a conexao. Devolve True se o banco e outro: os acessos dos funcionarios recomecam do zero."""
-    empresa = _minha_empresa()
+    empresa = minha_empresa()
     pedido, schemas = _experimentar(empresa, pedido)
     escolhidos = list(dict.fromkeys(escolhidos))
     if not 1 <= len(escolhidos) <= MAXIMO_DE_SCHEMAS or not set(escolhidos) <= {nome for nome, _ in schemas}:
@@ -192,7 +193,7 @@ def contas_da_empresa():
             "SELECT nome FROM usuarios WHERE empresa_id = %s", (empresas.atual().id,))}
 
 
-def _minha_empresa():
+def minha_empresa():
     if not permissoes.gere_a_empresa():  # antes de abrir qualquer conexao
         raise usuarios.ContaRecusada("Só a conta Empresa faz isso.")
     return empresas.atual().id

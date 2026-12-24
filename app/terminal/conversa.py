@@ -3,9 +3,9 @@
 Para rodar:  iniciar.bat
 """
 
-from app.nucleo import atendimento, banco, chat, contas, internet, memoria, modelo, permissoes, servicos
+from app.nucleo import atendimento, banco, chat, contas, inteligencias, internet, memoria, modelo, permissoes, servicos
 from app.terminal.janela import Janela
-from app.terminal.monitor import Monitor
+from app.terminal.monitor import PRONTO, Monitor
 from app.terminal.tela import Tela, mostrar_abertura
 
 SAUDACAO = (
@@ -41,8 +41,9 @@ def atender(pergunta, historico):
         chat.guardar_no_historico(historico, pergunta, resposta.guardar)
         return
     try:
-        chat.garantir_modelo(tela)  # ele sai da memoria depois de um tempo parado
-        resposta = atendimento.responder(pergunta, tela, tuple(historico))
+        with modelo.usar(inteligencias.de_quem_fala()):
+            chat.garantir_modelo(tela)  # ele sai da memoria depois de um tempo parado
+            resposta = atendimento.responder(pergunta, tela, tuple(historico))
         tela.encerrar()
     except (modelo.ErroModelo, banco.ErroBanco, internet.ErroInternet) as erro:
         resposta = str(erro)
@@ -66,7 +67,8 @@ def atualizar_memoria(pergunta):
     tela = Tela()
     try:
         tela.passo("Vendo o que vale lembrar", "aprender()")
-        mudancas = memoria.aprender(pergunta)
+        with modelo.usar(inteligencias.de_quem_fala()):
+            mudancas = memoria.aprender(pergunta)
         tela.concluir(chat.consumo_da_ia())
         # o que mudou na memoria aparece mesmo no modo quieto
         tela.detalhe("\n".join(mudancas) or "nada novo", sempre=bool(mudancas))
@@ -99,6 +101,19 @@ def cumprimentar(historico):
     historico.append({"role": "assistant", "content": SAUDACAO})
 
 
+def preparar_ia(janela, situacao):
+    """Na nuvem nao ha o que carregar; a local ja vai para a memoria enquanto a pessoa digita."""
+    try:
+        ia = inteligencias.de_quem_fala()
+    except (modelo.ErroModelo, banco.ErroBanco) as erro:
+        print(f"\n{erro}")
+        ia = None
+    if ia:
+        janela.nome_modelo, situacao.situacao = ia.nome, PRONTO
+    else:
+        situacao.iniciar()
+
+
 def main():
     situacao = Monitor()
     historico = []
@@ -108,7 +123,7 @@ def main():
         ligar_servicos()
         mostrar(permissoes.descricao)
         cumprimentar(historico)
-        situacao.iniciar()  # ja vai carregando o modelo enquanto a pessoa digita
+        preparar_ia(janela, situacao)
 
     janela = Janela(modelo.MODELO, situacao, preparar, lambda pergunta: atender(pergunta, historico))
     janela.abrir()

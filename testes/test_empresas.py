@@ -641,7 +641,7 @@ class TestaEmpresas(ComDuasEmpresas):
         self.recusado(CIDA, "SELECT count(*) FROM leads")  # e ninguem mais foi liberado junto
 
 
-class TestaPelaTela(ComDuasEmpresas):
+class PelaTela(ComDuasEmpresas):
     """O caminho inteiro, por HTTP, com um modelo de mentira que tenta ler o que nao deve."""
 
     def setUp(self):
@@ -688,6 +688,8 @@ class TestaPelaTela(ComDuasEmpresas):
         self.assertEqual(status, 200, texto)
         return cabecalhos["Set-Cookie"].split(";")[0]
 
+
+class TestaPelaTela(PelaTela):
     def test_perguntar_devolve_so_o_que_a_pessoa_pode(self):
         for email, dele, dos_outros in ((ANA, ("lead1-A", "lead3-A"), ("-B",)), (BETO, ("lead1-A",), ("lead2-A", "lead3-A", "-B")),
                                         (ZULU, ("lead1-B", "lead3-B"), ("-A",))):

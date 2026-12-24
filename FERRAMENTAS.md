@@ -25,6 +25,10 @@
 | fastapi | 0.168.4 | os endereços da web e a conferência do que chega | MIT |
 | uvicorn | 0.58.0 | o programa que escuta a porta e entrega os pedidos ao FastAPI | BSD |
 
+Para a IA na nuvem, três bibliotecas oficiais, todas Apache-2.0: anthropic 2.25.0 (Claude), google-genai 3.12.0 (Gemini) e openai 3.76.1
+(GPT e também Grok e DeepSeek, que falam o mesmo formato). Com elas vêm charset-normalizer, distro, docstring-parser,
+google-auth, httpcore2, httpx2, jiter, pyasn1, pyasn1_modules, requests, sniffio, tenacity, truststore, urllib3 e websockets.
+
 Vêm junto com o FastAPI e o uvicorn, com a versão fixada no `requirements.txt`: annotated-doc,
 annotated-types, anyio, click, colorama, h11, idna, opentelemetry-api, pydantic, pydantic_core,
 starlette, typing-inspection e typing_extensions.
@@ -62,6 +66,8 @@ As versões exatas ficam no `package-lock.json`. Nenhuma fonte é baixada (usa a
 Windows) e nada vem de outro site: os efeitos (íris, névoa, estrelas) são código próprio.
 
 ## Serviço externo
+
+OpenAI, Anthropic, Google, xAI e DeepSeek: só para as empresas que puserem o próprio token (pago por elas).
 [Tavily](https://tavily.com): busca na internet do comando `/web` (1.000 buscas grátis por
 mês). Usado pela biblioteca padrão, sem instalar nada. Chave em `E:\llm\.env`.
 

@@ -15,6 +15,26 @@ pyOpenSSL==26.5.1
 cffi==2.1.1
 pycparser==3.12
 
+# as IAs da nuvem: as bibliotecas oficiais (a da OpenAI tambem fala com Grok e DeepSeek; o resto vem com elas)
+anthropic==2.25.0
+openai==3.76.1
+google-genai==3.12.0
+charset-normalizer==3.5.3
+distro==1.9.0
+google-auth==2.63.7
+pyasn1==0.6.5
+pyasn1_modules==0.4.2
+requests==2.34.2
+tenacity==9.1.4
+urllib3==2.8.1
+websockets==17.4
+docstring-parser==0.18.0
+httpcore2==2.18.2
+httpx2==2.18.2
+jiter==0.21.0
+sniffio==1.3.1
+truststore==0.10.5
+
 # le o SQL que a IA escreve, para o validador e os filtros (sem outras dependencias)
 sqlglot==30.41.0
 

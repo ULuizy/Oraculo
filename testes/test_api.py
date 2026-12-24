@@ -243,13 +243,13 @@ class TestaApi(unittest.TestCase):
     def test_chama_a_pessoa_pelo_apelido(self):
         _, _, texto = self.pedir("/api/entrar", {"nome": "ana@exemplo.com", "senha": SENHA})
         self.assertEqual(json.loads(texto), {"usuario": "ana@exemplo.com", "nome": "Ana", "saudacao": sessoes.SAUDACAO.format(", Ana"),
-                                             "gestor": False, "senha_provisoria": None})
+                                             "gestor": False, "ia": "", "senha_provisoria": None})
 
     def test_sem_apelido_mostra_o_e_mail_e_cumprimenta_sem_nome(self):
         self.apelidos.clear()
         _, _, texto = self.pedir("/api/entrar", {"nome": "ana@exemplo.com", "senha": SENHA})
         self.assertEqual(json.loads(texto), {"usuario": "ana@exemplo.com", "nome": "ana@exemplo.com", "saudacao": sessoes.SAUDACAO.format(""),
-                                             "gestor": False, "senha_provisoria": None})
+                                             "gestor": False, "ia": "", "senha_provisoria": None})
 
     def test_a_empresa_usa_o_comando_na_web_sem_chamar_o_modelo(self):
         gerar = self._trocar(gestao, "gerar_senha", return_value="senha-provisoria")
@@ -309,7 +309,7 @@ class TestaApi(unittest.TestCase):
         eventos = [json.loads(linha) for linha in texto.splitlines()]
         tipos = [evento["tipo"] for evento in eventos if evento["tipo"] != "etapa"]
         self.assertEqual(status, 200)
-        self.assertEqual(tipos, ["sql", "texto", "texto", "fim", "memoria"])
+        self.assertEqual(tipos, ["ia", "sql", "texto", "texto", "fim", "memoria"])
         self.assertEqual(set(self.donos), {"ana@exemplo.com"})
         self.assertEqual(armazem.dono(), "luiz-do-windows")  # o terminal continua com a dele
 

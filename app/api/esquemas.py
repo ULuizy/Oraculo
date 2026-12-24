@@ -62,6 +62,15 @@ class MudancaDeAcesso(Conta):
     filtros: list[FiltroDaPessoa] = []
 
 
+class ProvedorDaIA(BaseModel):
+    provedor: str
+    token: Selada = ""  # vazio: o que ja esta guardado
+
+
+class ModeloDaIA(ProvedorDaIA):
+    modelo: str
+
+
 class BancoParaTestar(BaseModel):
     tipo: str
     host: str

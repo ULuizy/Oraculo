@@ -116,7 +116,7 @@ def quebrar_sql(sql):
 
 
 def consumo_da_ia():
-    lidos, escritos = modelo.ultimo_uso
+    lidos, escritos = modelo.ultimo_uso()
     return f"{lidos} tokens lidos, {escritos} escritos"
 
 
@@ -213,7 +213,7 @@ Regras:
     resposta = modelo.perguntar(
         instrucoes, pergunta, formato=FORMATO_SQL, historico=historico
     )
-    return [sql.strip() for sql in json.loads(resposta)["consultas"] if sql.strip()]
+    return [sql.strip() for sql in json.loads(resposta)["consultas"] if sql.strip()][:MAXIMO_DE_CONSULTAS]
 
 
 def executar(sql, tela):
@@ -421,9 +421,9 @@ def reunir(pergunta, tela=MUDA, historico=()):
 
 def responder(pergunta, tela=MUDA, historico=()):
     """Responde mostrando as etapas na "tela" e devolve o que fica no historico."""
-    modelo.historico_cortado = False
+    modelo.comecar_pergunta()
     resposta = _encaminhar(pergunta, tela, historico)
-    if modelo.historico_cortado:
+    if modelo.historico_cortado():
         tela.escrever(f"\n{CONVERSA_GRANDE}")
     return resposta
 
@@ -495,7 +495,7 @@ def guardar_no_historico(historico, pergunta, resposta):
 
 
 def garantir_modelo(tela):
-    """Carrega o modelo na memoria, mostrando a etapa, se ele nao estiver la."""
-    if not modelo.esta_carregado():
+    """Carrega o modelo local na memoria, mostrando a etapa, se ele nao estiver la."""
+    if not (modelo.na_nuvem() or modelo.esta_carregado()):
         tela.passo("Carregando o modelo na memória", "carregar()")
         modelo.carregar()

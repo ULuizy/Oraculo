@@ -107,6 +107,7 @@ class TestaMemoriaNoBanco(unittest.TestCase):
                 ("usuarios", "nome ILIKE '%abc%' OR apelido ILIKE '%abc%'"), ("convites", "usado_por ILIKE '%abc%'"),
                 ("lembrancas", "texto ILIKE '%abc%' OR usuario ILIKE '%abc%'"), ("filtros_da_pessoa", "usuario ILIKE '%abc%' OR nome ILIKE '%abc%'"),
                 ("lembrancas", "true ORDER BY criada_em DESC, id DESC LIMIT 50"), ("conexoes", "true ORDER BY conectada_em DESC, id DESC LIMIT 50"),
+                ("inteligencias", "empresa_id = 1"), ("inteligencias", "true ORDER BY conectada_em DESC, empresa_id DESC LIMIT 50"),
                 ("conexoes", "empresa_id = 1 AND desconectada_em IS NULL"), ("conexoes", "empresa_id = 1 ORDER BY id DESC LIMIT 1"),
             ):
                 plano = str(conexao.execute(f"EXPLAIN SELECT * FROM {tabela} WHERE {busca}").fetchall())

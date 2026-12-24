@@ -25,7 +25,7 @@ from prompt_toolkit.output import DummyOutput
 
 from app import config
 from app.nucleo import (
-    armazem, banco, chat, contas, decisao, empresas, gestao, internet, memoria, modelo, usuarios,
+    armazem, banco, chat, contas, decisao, empresas, gestao, inteligencias, internet, memoria, modelo, usuarios,
 )
 from app.nucleo.conectores import TIPOS
 from app.terminal import area_de_transferencia, conversa, monitor
@@ -84,6 +84,8 @@ def usar_empresa_de_mentira(teste, **acesso):
         (empresas, "atual", lambda: mock.Mock(id=empresas.DA_CASA, nome="Minha empresa")),
         (empresas, "acesso", lambda: ficticio),
         (banco, "acesso_atual", lambda: ficticio),
+        (inteligencias, "de_quem_fala", lambda: None),  # a IA local
+        (inteligencias, "nome_na_tela", lambda: ""),
     ):
         troca = mock.patch.object(alvo, nome, valor)
         troca.start()
@@ -645,6 +647,7 @@ class TestaMemoria(unittest.TestCase):
 
     def test_o_modelo_sabe_mandar_a_pessoa_para_o_comando_e_nao_guarda_a_conta(self):
         self.assertIn("/usuario", memoria.contexto())
+        self.assertIn(f"{modelo.MODELO} (local)", memoria.contexto())
         self.assertIn("suporte", memoria.contexto())  # a regra de nao mandar a pessoa ao suporte
         with modelo_de_mentira(json.dumps({"lembrar": [], "jeito": [], "esquecer": []})) as perguntar:
             memoria.aprender("mude meu email para novo@exemplo.com")

@@ -12,7 +12,7 @@ from typing import Annotated
 from fastapi import Depends, HTTPException, Request, Response
 
 from app.api.protecao import veio_por_https
-from app.nucleo import armazem, permissoes, usuarios
+from app.nucleo import armazem, inteligencias, permissoes, usuarios
 
 COOKIE = "oraculo_sessao"
 VALIDADE_DA_SESSAO = 12 * 3600  # segundos
@@ -38,6 +38,7 @@ class Sessao:
         self.apelido = apelido
         self.senha_provisoria = None  # {"por", "quando"}: gerada pelo gestor, falta a pessoa criar a dela
         self.saudacao = SAUDACAO.format(f", {apelido}" if apelido else "")
+        self.vez = threading.Lock()  # com a IA na nuvem, uma pergunta por vez em cada sessao
         self.recomecar()
 
     def recomecar(self):
@@ -53,10 +54,15 @@ class Sessao:
         with armazem.como(self.usuario):
             return permissoes.gere_a_empresa()
 
+    def _ia(self):
+        with armazem.como(self.usuario):
+            return inteligencias.nome_na_tela()
+
     def para_a_tela(self):
         return {"usuario": self.usuario, "nome": self.apelido or self.usuario,
                 "saudacao": self.saudacao,
                 "gestor": self.gere_a_empresa(),
+                "ia": self._ia(),  # quem responde; "" = a IA deste servidor
                 "senha_provisoria": self.senha_provisoria}
 
 

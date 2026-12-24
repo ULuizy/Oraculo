@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from app.api import selo
 
-SECRETOS = ("senha", "atual", "nova", "convite")
+SECRETOS = ("senha", "atual", "nova", "convite", "token")
 
 
 def selar(senha):

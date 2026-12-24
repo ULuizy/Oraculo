@@ -8,10 +8,11 @@ import asyncio
 import json
 import threading
 import traceback
+from contextlib import contextmanager
 
-from app.nucleo import armazem, atendimento, banco, chat, contas, internet, memoria, modelo
+from app.nucleo import armazem, atendimento, banco, chat, contas, inteligencias, internet, memoria, modelo
 
-# ha uma placa de video so: uma pergunta por vez
+# ha uma placa de video so: na IA local, uma pergunta por vez. Na nuvem, uma por sessao
 MODELO_OCUPADO = threading.Lock()
 # o modelo pode pensar por minutos, e o tunel derruba conexao calada
 SINAL_DE_VIDA = 10  # segundos sem novidade
@@ -61,33 +62,50 @@ def _executar_comando(sessao, pergunta, enviar):
     chat.guardar_no_historico(sessao.historico, pergunta, resposta.guardar)
 
 
+@contextmanager
+def _na_vez(trava, tela):
+    if trava.locked():
+        tela.passo("Na fila, já vou te atender", "esperar()")
+    with trava:
+        yield
+
+
 def atender(sessao, pergunta, enviar):
     """Responde uma pergunta, mandando os eventos para a tela."""
     if contas.eh_comando(pergunta):
         return _executar_comando(sessao, pergunta, enviar)
     tela = TelaWeb(enviar)
     historico = sessao.historico  # se o gestor mudar o acesso no meio, a sessao ganha outro, vazio
-    if MODELO_OCUPADO.locked():
-        tela.passo("Na fila, já vou te atender", "esperar()")
-    with MODELO_OCUPADO, armazem.como(sessao.usuario):
+    with armazem.como(sessao.usuario):
         try:
-            chat.garantir_modelo(tela)
-            resposta = atendimento.responder(pergunta, tela, tuple(historico))
-        except Desconectou:
-            chat.guardar_no_historico(historico, pergunta, chat.INTERROMPIDA)
-            raise
-        except chat.ConsultaFalhou as falha:
-            resposta = chat.nota_da_falha(falha)
-            enviar("erro", chat.CONSULTA_FALHOU)
-        except (modelo.ErroModelo, banco.ErroBanco, internet.ErroInternet) as erro:
-            resposta = str(erro)
-            enviar("erro", resposta)
-        else:
-            chat.guardar_no_historico(historico, pergunta, resposta)
-            enviar("fim", "")
-            _aprender(pergunta, enviar)
-            return
+            ia = inteligencias.de_quem_fala()
+        except (modelo.ErroModelo, banco.ErroBanco) as erro:
+            chat.guardar_no_historico(historico, pergunta, str(erro))
+            return enviar("erro", str(erro))
+        with modelo.usar(ia), _na_vez(sessao.vez if ia else MODELO_OCUPADO, tela):
+            enviar("ia", modelo.quem_responde())
+            _responder(pergunta, tela, historico, enviar)
+
+
+def _responder(pergunta, tela, historico, enviar):
+    try:
+        chat.garantir_modelo(tela)
+        resposta = atendimento.responder(pergunta, tela, tuple(historico))
+    except Desconectou:
+        chat.guardar_no_historico(historico, pergunta, chat.INTERROMPIDA)
+        raise
+    except chat.ConsultaFalhou as falha:
+        resposta = chat.nota_da_falha(falha)
+        enviar("erro", chat.CONSULTA_FALHOU)
+    except (modelo.ErroModelo, banco.ErroBanco, internet.ErroInternet) as erro:
+        resposta = str(erro)
+        enviar("erro", resposta)
+    else:
         chat.guardar_no_historico(historico, pergunta, resposta)
+        enviar("fim", "")
+        _aprender(pergunta, enviar)
+        return
+    chat.guardar_no_historico(historico, pergunta, resposta)
 
 
 async def _proximo(fila):

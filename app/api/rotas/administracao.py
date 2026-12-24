@@ -299,6 +299,22 @@ def abrir_banco(numero: int, _: AdministradorAtual):
     return secoes.abrir("bancos", numero)
 
 
+@rotas.get("/inteligencias")
+def listar_inteligencias(listagem: Listagem, _: AdministradorAtual):
+    return secoes.listar("inteligencias", **listagem)
+
+
+@rotas.get("/inteligencias/{empresa:int}")
+def abrir_inteligencia(empresa: int, _: AdministradorAtual):
+    return secoes.abrir("inteligencias", empresa)
+
+
+@rotas.post("/inteligencias/apagar")
+def apagar_inteligencias(corpo: NumerosParaApagar, sessao: AdministradorAtual):
+    """O token e apagado, e a empresa volta para a IA deste servidor."""
+    return {"apagados": administracao.apagar(sessao.email, "inteligencias", corpo.ids, corpo.confirmacao)[0]}
+
+
 @rotas.post("/bancos/apagar")
 def apagar_bancos(corpo: NumerosParaApagar, sessao: AdministradorAtual):
     """A empresa fica sem banco (se era o de hoje), e os funcionarios voltam a nao ver nada."""

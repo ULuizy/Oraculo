@@ -2,7 +2,7 @@
 
 Cada Secao faz o papel de um ModelAdmin: diz as colunas, a busca, os filtros, a ordem e as acoes. O SQL sai
 so daqui: o pedido escolhe nomes que ja existem, e os valores vao sempre como parametro. Nunca aparecem o
-hash da senha, o codigo de um convite nem o endereco do banco de uma empresa.
+hash da senha, o codigo de um convite, o token de uma IA nem o endereco do banco de uma empresa.
 """
 
 from datetime import datetime
@@ -10,6 +10,7 @@ from typing import NamedTuple
 
 from app.nucleo import armazem
 from app.nucleo.conectores import TIPOS
+from app.nucleo.provedores import PROVEDORES
 
 POR_PAGINA = 50
 VALORES_NO_RESUMO = 5  # de um filtro, na lista; a ficha mostra todos
@@ -129,6 +130,11 @@ SECOES = {secao.nome: secao for secao in (
          Coluna("desconectada_em", "Desconectado em", "c.desconectada_em", "data", vazia=True)),
         "-conectada_em", "c.id", empresa="c.empresa_id",
         filtros=(_situacao("c.desconectada_em", "Conectados", "Desconectados"),)),
+    Secao(
+        "inteligencias", "IAs na nuvem", "IA", "Dados das empresas", "inteligencias i LEFT JOIN empresas e ON e.id = i.empresa_id", "i.empresa_id",
+        (Coluna("empresa", "Empresa", "e.nome"), Coluna("provedor", "Provedor", "i.provedor"), Coluna("modelo", "Modelo", "i.modelo"),
+         Coluna("conectada_em", "Escolhida em", "i.conectada_em", "data")),
+        "-conectada_em", "i.empresa_id", empresa="i.empresa_id"),
 )}
 
 
@@ -142,7 +148,9 @@ def _numero(texto):
 def _para_a_tela(secao, coluna, valor):
     if isinstance(valor, datetime):
         return valor.isoformat()
-    return TIPOS[valor].nome_na_tela if (secao.nome, coluna.nome) == ("bancos", "tipo") else valor
+    if (secao.nome, coluna.nome) == ("bancos", "tipo"):
+        return TIPOS[valor].nome_na_tela
+    return PROVEDORES[valor].nome if coluna.nome == "provedor" else valor
 
 
 def _ler(conexao, secao, colunas, resto, valores):

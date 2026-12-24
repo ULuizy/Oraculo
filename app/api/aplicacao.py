@@ -13,10 +13,11 @@ from starlette.exceptions import HTTPException
 from app import config
 from app.api import selo
 from app.api.protecao import Protecao, erro
-from app.api.rotas import administracao, banco, conta, conversa, empresa, ia
+from app.api.rotas import administracao, banco, conta, conversa, empresa, ia, inteligencia
 from app.nucleo import usuarios
 from app.nucleo.conectores import ErroBanco, ErroDeConexao, ErroDeConsulta
 from app.nucleo.memoria import TextoRecusado
+from app.nucleo.modelo import ErroModelo
 from app.nucleo.secoes import NaoExiste
 
 # o registro do Windows pode dizer que .js e texto comum, e o navegador recusaria
@@ -64,11 +65,12 @@ def criar():
     aplicacao.add_exception_handler(RequestValidationError, _pedido_mal_formado)
     aplicacao.add_exception_handler(usuarios.ContaRecusada, _recusado)
     aplicacao.add_exception_handler(TextoRecusado, _recusado)
+    aplicacao.add_exception_handler(ErroModelo, _recusado)
     aplicacao.add_exception_handler(NaoExiste, _nao_existe)
     aplicacao.add_exception_handler(ErroBanco, _sem_banco)
     aplicacao.add_exception_handler(ErroDeConexao, _banco_da_empresa_falhou)
     aplicacao.add_exception_handler(ErroDeConsulta, _banco_da_empresa_falhou)
-    for assunto in (conta, conversa, ia, administracao, empresa, banco):
+    for assunto in (conta, conversa, ia, administracao, empresa, banco, inteligencia):
         aplicacao.include_router(assunto.rotas, prefix="/api")
     # so a pagina e a pasta "assets" sao entregues: nenhum outro arquivo do PC e alcancavel
     for caminho in ("/", "/empresa", "/admin", "/admin/{resto:path}"):  # a pagina e publica; os dados, so com login

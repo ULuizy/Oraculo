@@ -347,16 +347,36 @@ e só o `qwen3:8b` deixou os leads apagados fora da contagem.
 Trocar de modelo: `ollama pull nome`, mudar `MODELO` em `app/nucleo/modelo.py`
 e rodar a avaliação.
 
-Alternativa paga por API, sem depender da placa: Claude Haiku 5.5 (a partir de US$ 0,10 /
-US$ 0,50 por milhão de tokens), Sonnet 5.5 (US$ 2 / 10) e Opus 5.5 (US$ 4 / 20), conforme a
-[página de modelos](https://platform.claude.com/docs/en/models/overview). Os dados enviados
-saem do seu computador e o código precisa ser adaptado.
+### IA na nuvem
+
+Cada empresa pode usar a própria IA da nuvem, sem depender da placa deste PC:
+
+1. Crie um token na página do provedor, de preferência só para o Oráculo e com limite de gasto.
+
+   | Provedor | Onde criar o token | Saiba antes |
+   |---|---|---|
+   | GPT (OpenAI) | [platform.openai.com](https://platform.openai.com/api-keys) | |
+   | Claude (Anthropic) | [platform.claude.com](https://platform.claude.com/keys/api-keys) | em "Scope", escolha um workspace; o login do Claude Code não serve |
+   | Gemini (Google) | [aistudio.google.com](https://aistudio.google.com/apikey) | no uso gratuito, o Google aproveita o conteúdo para melhorar os produtos dele |
+   | Grok (xAI) | [console.x.ai](https://console.x.ai/team/default/api-keys) | |
+   | DeepSeek | [platform.deepseek.com](https://platform.deepseek.com/api_keys) | a política dela diz que guarda dados na China |
+
+2. Na página **Empresa > Inteligência artificial**, escolha o provedor, cole o token e clique em
+   **Ver modelos disponíveis**.
+3. Escolha o modelo, confirme o aviso e clique em **Usar este modelo**. Ele é testado antes de valer.
+
+O modelo que está respondendo, na nuvem ou local, aparece no topo do chat, e o Oráculo sabe dizer qual é se você perguntar.
+
+O provedor cobra direto da empresa, pelo uso. As perguntas, os nomes das tabelas, os dados consultados e a memória
+de quem pergunta passam a ir para ele. **Voltar para a IA local** apaga o token na hora. Ainda não foi testado com um
+token de verdade. Preços: [OpenAI](https://developers.openai.com/api/docs/pricing) e
+[Anthropic](https://platform.claude.com/docs/en/models/overview).
 
 ## Limitações
 
 - O chat abre em uma tela separada: role com a roda do mouse ou PageUp/PageDown. Não há
   barra de rolagem, e arrastar o mouse até a borda não rola a tela sozinho.
-- É um modelo pequeno: não se compara ao GPT, pode inventar respostas e só usa a internet para
+- O modelo local é pequeno: não se compara ao GPT, pode inventar respostas e só usa a internet para
   pesquisar (com a chave do Tavily).
 - Pode escolher a tabela errada ou escrever uma consulta que roda e responde outra coisa.
 - A conversa fica guardada só enquanto o chat está aberto. Em conversas longas o começo

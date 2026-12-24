@@ -82,6 +82,14 @@ CREATE TABLE IF NOT EXISTS conexoes (
     CHECK ((senha_cifrada IS NULL) = (desconectada_em IS NOT NULL))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS conexao_ativa ON conexoes (empresa_id) WHERE desconectada_em IS NULL;
+-- a IA da nuvem da empresa. Sem linha aqui, ela usa a deste servidor
+CREATE TABLE IF NOT EXISTS inteligencias (
+    empresa_id    bigint PRIMARY KEY REFERENCES empresas (id),
+    provedor      text NOT NULL,
+    modelo        text NOT NULL,
+    token_cifrado text NOT NULL, -- veja app/nucleo/cofre.py
+    conectada_em  timestamptz NOT NULL DEFAULT now()
+);
 -- ve_tudo: todos os dados da empresa; senao, so o que os filtros da pessoa deixarem (ou nada)
 ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS empresa_id bigint REFERENCES empresas (id);
 ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS ve_tudo boolean NOT NULL DEFAULT false;
@@ -332,7 +340,18 @@ BEGIN
     END IF;
     RETURN trocou;
 END $$;
-REVOKE ALL ON FUNCTION desconectar_banco(text),
+CREATE OR REPLACE FUNCTION escolher_ia(quem text, o_provedor text, o_modelo text, o_token text) RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+    INSERT INTO inteligencias (empresa_id, provedor, modelo, token_cifrado)
+    VALUES (empresa_do_gestor(quem), o_provedor, o_modelo, o_token)
+    ON CONFLICT (empresa_id) DO UPDATE SET provedor = excluded.provedor, modelo = excluded.modelo,
+        token_cifrado = excluded.token_cifrado, conectada_em = now();
+$$;
+CREATE OR REPLACE FUNCTION desligar_ia(quem text) RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+    DELETE FROM inteligencias WHERE empresa_id = empresa_do_gestor(quem);
+$$;
+REVOKE ALL ON FUNCTION escolher_ia(text, text, text, text), desligar_ia(text), desconectar_banco(text),
     conectar_banco(text, text, text, integer, text, text, text, text, text[]),
     empresa_do_gestor(text), conferir_subconta(text, text),
     conferir_funcionario(text, text), gerar_senha(text, text, text), apagar_subconta(text, text),
@@ -463,6 +482,7 @@ BEGIN
         PERFORM apagar_conta(nome) FROM usuarios WHERE empresa_id = ANY (numeros);
         DELETE FROM convites WHERE empresa_id = ANY (numeros);
         DELETE FROM conexoes WHERE empresa_id = ANY (numeros);
+        DELETE FROM inteligencias WHERE empresa_id = ANY (numeros);
         -- tabelas de versoes antigas, que ainda podem existir e prenderiam a empresa
         FOREACH antiga IN ARRAY ARRAY['auditoria', 'atos_do_gestor', 'regras_de_filtro'] LOOP
             IF to_regclass(antiga) IS NOT NULL THEN
@@ -476,6 +496,8 @@ BEGIN
         DELETE FROM lembrancas WHERE id = ANY (numeros);
     ELSIF secao = 'filtros' THEN
         DELETE FROM filtros_da_pessoa WHERE id = ANY (numeros);
+    ELSIF secao = 'inteligencias' THEN
+        DELETE FROM inteligencias WHERE empresa_id = ANY (numeros);
     ELSIF secao = 'bancos' THEN
         -- conectar_banco compara com a ultima conexao para saber se o banco e outro. Sem ela, filtros feitos para
         -- um banco valeriam em outro: por isso os funcionarios dessas empresas voltam a nao ver nada
@@ -551,6 +573,7 @@ CREATE INDEX IF NOT EXISTS conexoes_da_empresa ON conexoes (empresa_id, id);
 -- a ordem com que essas listas da administracao abrem: do mais novo para o mais antigo
 CREATE INDEX IF NOT EXISTS lembrancas_por_data ON lembrancas (criada_em, id);
 CREATE INDEX IF NOT EXISTS conexoes_por_data ON conexoes (conectada_em, id);
+CREATE INDEX IF NOT EXISTS inteligencias_por_data ON inteligencias (conectada_em, empresa_id);
 -- a busca da administracao procura um pedaco do texto em qualquer posicao
 CREATE INDEX IF NOT EXISTS usuarios_busca ON usuarios USING gin (nome gin_trgm_ops, apelido gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS empresas_busca ON empresas USING gin (nome gin_trgm_ops);
@@ -594,12 +617,12 @@ PERMISSOES = (
     "admin_mudar_senha_de_administrador(text, text, text), admin_apagar(text, text, text[]), admin_agir_nas_contas(text, text[], text), "
     "admin_salvar_empresa(text, bigint, text, boolean), admin_ativar_empresas(text, bigint[], boolean), "
     "admin_criar_convite(text, text, integer, bigint) TO {0}; "
-    "GRANT SELECT ON empresas, conexoes, filtros_da_pessoa TO {0}; "
+    "GRANT SELECT ON empresas, conexoes, inteligencias, filtros_da_pessoa TO {0}; "
     "GRANT EXECUTE ON FUNCTION criar_convite(text, text, integer), mudar_gestor(text, text, boolean), "
     "gerar_senha(text, text, text), apagar_subconta(text, text), criar_subconta(text, text, text), "
     "cadastrar_com_convite(text, text, text), cadastrar_empresa(text, text, text, integer), "
     "ativar_conta(text, text, boolean), mudar_acesso(text, text, boolean, jsonb), "
-    "desconectar_banco(text), conectar_banco(text, text, text, integer, text, text, text, text, text[]) TO {0}"
+    "escolher_ia(text, text, text, text), desligar_ia(text), desconectar_banco(text), conectar_banco(text, text, text, integer, text, text, text, text, text[]) TO {0}"
 )
 
 
